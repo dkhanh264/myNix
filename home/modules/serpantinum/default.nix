@@ -229,23 +229,7 @@ PYEOF
 
   patchedSerpantinum = serpantinum.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (oldAttrs: {
     postPatch = (oldAttrs.postPatch or "") + ''
-      # 1. Fix missing getConfigDir in Caching.qml
-      substituteInPlace src/quickshell/singletons/system/Caching.qml \
-        --replace-fail 'readonly property string cacheDir:' \
-'readonly property string configDir: Quickshell.env("QS_CONFIG_DIR") ? Quickshell.env("QS_CONFIG_DIR") : (home + "/.config/serpantinum")
-
-    function getConfigDir(widgetName) {
-        if (!widgetName || widgetName === "serpantinum" || configDir.endsWith("/" + widgetName)) {
-            Quickshell.execDetached(["mkdir", "-p", configDir]);
-            return configDir;
-        }
-        var envPath = Quickshell.env("QS_CONFIG_" + widgetName.toUpperCase());
-        var finalPath = envPath ? envPath : (configDir + "/" + widgetName);
-        Quickshell.execDetached(["mkdir", "-p", finalPath]);
-        return finalPath;
-    }
-
-    readonly property string cacheDir:'
+      # 1. Note: getConfigDir & configDir are included in upstream serpantinum 2.6.2 (Caching.qml)
 
       # 2. Note: ScreenshotOverlay TypeError fix is included in upstream serpantinum 2.2.6
 
@@ -253,15 +237,14 @@ PYEOF
 
       # 4. Note: Dynamic workspace count & occupancy logic are handled upstream by NiriState singleton in serpantinum 2.2.6.
       # Fix Niri workspace click focus for multi-monitor setup
-      substituteInPlace src/quickshell/bar/faces/workspaces/WorkspacesFace.qml \
-        --replace-fail '        if (Compositor.name === "niri") {
-            Quickshell.execDetached(["niri", "msg", "action", "focus-workspace", wsId.toString()]);' \
-'        if (Compositor.name === "niri") {
-            let sName = (barWindow && barWindow.screen && barWindow.screen.name) ? barWindow.screen.name : "";
-            if (sName !== "") {
-                Quickshell.execDetached(["bash", "-c", "niri msg action focus-monitor \"" + sName + "\" && niri msg action focus-workspace " + wsId]);
+      substituteInPlace src/quickshell/singletons/system/Compositor.qml \
+        --replace-fail '        if (root.name === "niri") {
+            Quickshell.execDetached(["niri", "msg", "action", "focus-workspace", String(wsId)]);' \
+'        if (root.name === "niri") {
+            if (outputName && outputName !== "") {
+                Quickshell.execDetached(["bash", "-c", "niri msg action focus-monitor \"$1\" && niri msg action focus-workspace \"$2\"", "_", outputName, String(wsId)]);
             } else {
-                Quickshell.execDetached(["niri", "msg", "action", "focus-workspace", wsId.toString()]);
+                Quickshell.execDetached(["niri", "msg", "action", "focus-workspace", String(wsId)]);
             }'
 
       # 5. Add btop theme template to Matugen and reload btop on theme change
@@ -338,8 +321,8 @@ EOF
       substituteInPlace src/quickshell/wallpaper/WallpaperEngine.qml \
         --replace-fail 'cp -f \"$2\" \"$3\" 2>/dev/null || true' \
                        'cp -f \"$2\" \"$3\" 2>/dev/null || true; sync-sddm-serpantinum >/dev/null 2>&1 || true' \
-        --replace-fail 'then cp -f \"$2\" \"$6\" && cp -f \"$2\" \"$7\"; fi"' \
-                       'then cp -f \"$2\" \"$6\" && cp -f \"$2\" \"$7\"; sync-sddm-serpantinum >/dev/null 2>&1 || true; fi"' \
+        --replace-fail 'if [ \"$8\" != 1 ]; then cp -f \"$2\" \"$5\" && cp -f \"$2\" \"$6\"; fi"' \
+                       'if [ \"$8\" != 1 ]; then cp -f \"$2\" \"$5\" && cp -f \"$2\" \"$6\"; sync-sddm-serpantinum >/dev/null 2>&1 || true; fi"' \
         --replace-fail 'property bool isVideoB: false' \
                        'property bool isVideoB: false
                 property bool isAnimatedA: false
@@ -362,17 +345,31 @@ EOF
                        'let cleanPath = String(path).trim();
                     let vid = barWindow.isVideo(cleanPath);
                     let anim = barWindow.isAnimated(cleanPath);' \
-        --replace-fail 'barWindow.pathA = cleanPath;
+        --replace-fail '                            barWindow.pathA = cleanPath;
+                            barWindow.isVideoA = vid;
+                            barWindow.activeLayer = 0;' \
+                       '                            barWindow.pathA = cleanPath;
+                            barWindow.isVideoA = vid;
+                            barWindow.isAnimatedA = anim;
+                            barWindow.activeLayer = 0;' \
+        --replace-fail '                            barWindow.pathB = cleanPath;
+                            barWindow.isVideoB = vid;
+                            barWindow.activeLayer = 1;' \
+                       '                            barWindow.pathB = cleanPath;
+                            barWindow.isVideoB = vid;
+                            barWindow.isAnimatedB = anim;
+                            barWindow.activeLayer = 1;' \
+        --replace-fail '                        barWindow.pathA = cleanPath;
                         barWindow.isVideoA = vid;
                         barWindow.activeLayer = 0;' \
-                       'barWindow.pathA = cleanPath;
+                       '                        barWindow.pathA = cleanPath;
                         barWindow.isVideoA = vid;
                         barWindow.isAnimatedA = anim;
                         barWindow.activeLayer = 0;' \
-        --replace-fail 'barWindow.pathB = cleanPath;
+        --replace-fail '                        barWindow.pathB = cleanPath;
                         barWindow.isVideoB = vid;
                         barWindow.activeLayer = 1;' \
-                       'barWindow.pathB = cleanPath;
+                       '                        barWindow.pathB = cleanPath;
                         barWindow.isVideoB = vid;
                         barWindow.isAnimatedB = anim;
                         barWindow.activeLayer = 1;' \
