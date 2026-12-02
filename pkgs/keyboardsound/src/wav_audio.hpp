@@ -13,6 +13,7 @@ namespace ks {
 
 struct SoundBank {
   SoundProfile profile = SoundProfile::HayyothMastered;
+  MouseProfile mouse_profile = MouseProfile::Default;
   std::array<std::vector<std::vector<float>>, kSoundKindCount> variants;
 };
 
@@ -40,7 +41,9 @@ std::vector<float> PitchShiftHermite(const std::vector<float>& input,
 
 std::shared_ptr<const SoundBank> LoadProfileBank(
     SoundProfile profile,
+    MouseProfile mouse_profile,
     const std::filesystem::path& profiles_dir,
+    const std::filesystem::path& mouse_dir,
     const std::filesystem::path& custom_sounds_dir,
     std::string* warnings_out = nullptr);
 

@@ -211,18 +211,22 @@ std::vector<std::vector<float>> LoadMultiVariants(
   return list;
 }
 
-std::shared_ptr<SoundBank> LoadCustomWavBank(
+void AppendWarning(std::string* warnings_out, const std::string& msg) {
+  if (!warnings_out || msg.empty()) return;
+  if (!warnings_out->empty()) *warnings_out += "; ";
+  *warnings_out += msg;
+}
+
+void LoadCustomRange(
+    SoundBank& bank,
+    std::size_t begin_idx,
+    std::size_t end_idx,
     const std::filesystem::path& sounds_dir,
+    const std::array<std::vector<float>, kSoundKindCount>& fallback,
     std::string* warnings_out) {
   SoundSynthesizer::EnsureDefaultWavFiles(sounds_dir);
-  const auto fallback = SoundSynthesizer::CreateFallbackSamples();
-
-  auto bank = std::make_shared<SoundBank>();
-  bank->profile = SoundProfile::CustomWav;
-
-  std::string warnings;
   std::error_code ec;
-  for (std::size_t i = 0; i < kSoundKindCount; ++i) {
+  for (std::size_t i = begin_idx; i < end_idx; ++i) {
     const auto kind = static_cast<SoundKind>(i);
     const auto path = sounds_dir / kSoundFileNames[i];
     std::vector<float> base_sample;
@@ -234,81 +238,125 @@ std::shared_ptr<SoundBank> LoadCustomWavBank(
       }
     } catch (const std::exception& ex) {
       base_sample = fallback[i];
-      if (!warnings.empty()) warnings += "; ";
-      warnings += std::string(kSoundFileNames[i]) + ": " + ex.what();
+      AppendWarning(warnings_out, std::string(kSoundFileNames[i]) + ": " + ex.what());
     }
-    bank->variants[i] = BuildVariantsForKind(kind, base_sample);
+    bank.variants[i] = BuildVariantsForKind(kind, base_sample);
   }
-
-  if (warnings_out) {
-    *warnings_out = warnings;
-  }
-  return bank;
 }
 
-std::shared_ptr<SoundBank> LoadProfileDirectoryBank(
+void LoadKeyboardSounds(
+    SoundBank& bank,
     SoundProfile profile,
-    const std::filesystem::path& profile_dir) {
-  const auto fallback = SoundSynthesizer::CreateFallbackSamples();
-  auto bank = std::make_shared<SoundBank>();
-  bank->profile = profile;
-
+    const std::filesystem::path& profiles_dir,
+    const std::filesystem::path& custom_sounds_dir,
+    const std::array<std::vector<float>, kSoundKindCount>& fallback,
+    std::string* warnings_out) {
+  bank.profile = profile;
   auto idx = [](SoundKind k) { return static_cast<std::size_t>(k); };
+  const std::size_t kMouseBegin = idx(SoundKind::MouseLeft);
 
-  bank->variants[idx(SoundKind::KeyDown)] = LoadMultiVariants(
+  if (profile == SoundProfile::CustomWav) {
+    LoadCustomRange(bank, 0, kMouseBegin, custom_sounds_dir, fallback,
+                    warnings_out);
+    return;
+  }
+
+  const ProfileInfo& info = GetProfileInfo(profile);
+  std::error_code ec;
+  const auto profile_dir =
+      (info.folder && info.folder[0] != '\0') ? (profiles_dir / info.folder) : std::filesystem::path();
+
+  if (profile_dir.empty() || !std::filesystem::is_directory(profile_dir, ec)) {
+    AppendWarning(warnings_out, "Keyboard profile directory not found: " +
+                                    profile_dir.string());
+    LoadCustomRange(bank, 0, kMouseBegin, custom_sounds_dir, fallback,
+                    warnings_out);
+    return;
+  }
+
+  bank.variants[idx(SoundKind::KeyDown)] = LoadMultiVariants(
       profile_dir, "-down.wav", fallback[idx(SoundKind::KeyDown)]);
-  bank->variants[idx(SoundKind::KeyUp)] = LoadMultiVariants(
+  bank.variants[idx(SoundKind::KeyUp)] = LoadMultiVariants(
       profile_dir, "-up.wav", fallback[idx(SoundKind::KeyUp)]);
 
-  bank->variants[idx(SoundKind::KeySpecial)] = BuildVariantsForKind(
+  bank.variants[idx(SoundKind::KeySpecial)] = BuildVariantsForKind(
       SoundKind::KeySpecial,
       LoadSingleOrFallback(profile_dir, "k28-down.wav",
                            fallback[idx(SoundKind::KeySpecial)]));
-  bank->variants[idx(SoundKind::KeySpecialUp)] = {
+  bank.variants[idx(SoundKind::KeySpecialUp)] = {
       LoadSingleOrFallback(profile_dir, "k28-up.wav",
                            fallback[idx(SoundKind::KeySpecialUp)])};
 
-  bank->variants[idx(SoundKind::KeyBackspace)] = BuildVariantsForKind(
+  bank.variants[idx(SoundKind::KeyBackspace)] = BuildVariantsForKind(
       SoundKind::KeyBackspace,
       LoadSingleOrFallback(profile_dir, "k14-down.wav",
                            fallback[idx(SoundKind::KeyBackspace)]));
-  bank->variants[idx(SoundKind::KeyBackspaceUp)] = {
+  bank.variants[idx(SoundKind::KeyBackspaceUp)] = {
       LoadSingleOrFallback(profile_dir, "k14-up.wav",
                            fallback[idx(SoundKind::KeyBackspaceUp)])};
 
-  bank->variants[idx(SoundKind::KeySpace)] = BuildVariantsForKind(
+  bank.variants[idx(SoundKind::KeySpace)] = BuildVariantsForKind(
       SoundKind::KeySpace,
       LoadSingleOrFallback(profile_dir, "k57-down.wav",
                            fallback[idx(SoundKind::KeySpace)]));
-  bank->variants[idx(SoundKind::KeySpaceUp)] = {
+  bank.variants[idx(SoundKind::KeySpaceUp)] = {
       LoadSingleOrFallback(profile_dir, "k57-up.wav",
                            fallback[idx(SoundKind::KeySpaceUp)])};
 
-  bank->variants[idx(SoundKind::KeyHold)] = BuildVariantsForKind(
+  bank.variants[idx(SoundKind::KeyHold)] = BuildVariantsForKind(
       SoundKind::KeyHold,
       LoadSingleOrFallback(profile_dir, "key_hold.wav",
                            fallback[idx(SoundKind::KeyHold)]));
+}
 
-  bank->variants[idx(SoundKind::MouseLeft)] = {
-      LoadSingleOrFallback(profile_dir, "mouse_left.wav",
+void LoadMouseSounds(
+    SoundBank& bank,
+    MouseProfile mouse_profile,
+    const std::filesystem::path& mouse_dir,
+    const std::filesystem::path& custom_sounds_dir,
+    const std::array<std::vector<float>, kSoundKindCount>& fallback,
+    std::string* warnings_out) {
+  bank.mouse_profile = mouse_profile;
+  auto idx = [](SoundKind k) { return static_cast<std::size_t>(k); };
+  const std::size_t kMouseBegin = idx(SoundKind::MouseLeft);
+
+  if (mouse_profile == MouseProfile::CustomWav) {
+    LoadCustomRange(bank, kMouseBegin, kSoundKindCount, custom_sounds_dir,
+                    fallback, warnings_out);
+    return;
+  }
+
+  const MouseProfileInfo& minfo = GetMouseProfileInfo(mouse_profile);
+  std::error_code ec;
+  const auto mdir =
+      (minfo.folder && minfo.folder[0] != '\0') ? (mouse_dir / minfo.folder) : std::filesystem::path();
+
+  if (mdir.empty() || !std::filesystem::is_directory(mdir, ec)) {
+    AppendWarning(warnings_out,
+                  "Mouse profile directory not found: " + mdir.string());
+    LoadCustomRange(bank, kMouseBegin, kSoundKindCount, custom_sounds_dir,
+                    fallback, warnings_out);
+    return;
+  }
+
+  bank.variants[idx(SoundKind::MouseLeft)] = {
+      LoadSingleOrFallback(mdir, "mouse_left.wav",
                            fallback[idx(SoundKind::MouseLeft)])};
-  bank->variants[idx(SoundKind::MouseRight)] = {
-      LoadSingleOrFallback(profile_dir, "mouse_right.wav",
+  bank.variants[idx(SoundKind::MouseRight)] = {
+      LoadSingleOrFallback(mdir, "mouse_right.wav",
                            fallback[idx(SoundKind::MouseRight)])};
-  bank->variants[idx(SoundKind::MouseMiddle)] = {
-      LoadSingleOrFallback(profile_dir, "mouse_middle.wav",
+  bank.variants[idx(SoundKind::MouseMiddle)] = {
+      LoadSingleOrFallback(mdir, "mouse_middle.wav",
                            fallback[idx(SoundKind::MouseMiddle)])};
-  bank->variants[idx(SoundKind::MouseLeftUp)] = {
-      LoadSingleOrFallback(profile_dir, "mouse_left_up.wav",
+  bank.variants[idx(SoundKind::MouseLeftUp)] = {
+      LoadSingleOrFallback(mdir, "mouse_left_up.wav",
                            fallback[idx(SoundKind::MouseLeftUp)])};
-  bank->variants[idx(SoundKind::MouseRightUp)] = {
-      LoadSingleOrFallback(profile_dir, "mouse_right_up.wav",
+  bank.variants[idx(SoundKind::MouseRightUp)] = {
+      LoadSingleOrFallback(mdir, "mouse_right_up.wav",
                            fallback[idx(SoundKind::MouseRightUp)])};
-  bank->variants[idx(SoundKind::MouseMiddleUp)] = {
-      LoadSingleOrFallback(profile_dir, "mouse_middle_up.wav",
+  bank.variants[idx(SoundKind::MouseMiddleUp)] = {
+      LoadSingleOrFallback(mdir, "mouse_middle_up.wav",
                            fallback[idx(SoundKind::MouseMiddleUp)])};
-
-  return bank;
 }
 
 }  // namespace
@@ -628,30 +676,19 @@ std::vector<float> LoadWavAsMono48000(const std::filesystem::path& file_path,
 
 std::shared_ptr<const SoundBank> LoadProfileBank(
     SoundProfile profile,
+    MouseProfile mouse_profile,
     const std::filesystem::path& profiles_dir,
+    const std::filesystem::path& mouse_dir,
     const std::filesystem::path& custom_sounds_dir,
     std::string* warnings_out) {
   if (warnings_out) warnings_out->clear();
 
-  if (profile == SoundProfile::CustomWav) {
-    return LoadCustomWavBank(custom_sounds_dir, warnings_out);
-  }
-
-  const ProfileInfo& info = GetProfileInfo(profile);
-  if (info.folder && info.folder[0] != '\0') {
-    const auto profile_dir = profiles_dir / info.folder;
-    std::error_code ec;
-    if (std::filesystem::is_directory(profile_dir, ec)) {
-      return LoadProfileDirectoryBank(profile, profile_dir);
-    }
-    if (warnings_out) {
-      *warnings_out = "Profile directory not found: " + profile_dir.string() +
-                      ", falling back to custom/synthesized WAVs";
-    }
-  }
-
-  auto bank = LoadCustomWavBank(custom_sounds_dir, warnings_out);
-  bank->profile = profile;
+  const auto fallback = SoundSynthesizer::CreateFallbackSamples();
+  auto bank = std::make_shared<SoundBank>();
+  LoadKeyboardSounds(*bank, profile, profiles_dir, custom_sounds_dir, fallback,
+                     warnings_out);
+  LoadMouseSounds(*bank, mouse_profile, mouse_dir, custom_sounds_dir, fallback,
+                  warnings_out);
   return bank;
 }
 

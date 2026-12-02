@@ -16,9 +16,11 @@ struct TrayCallbacks {
   std::function<AppConfig()> get_config;
   std::function<void()> on_toggle_mute;
   std::function<void(SoundProfile)> on_set_profile;
+  std::function<void(MouseProfile)> on_set_mouse_profile;
   std::function<void(int)> on_set_volume;
   std::function<void(int)> on_adjust_volume;
   std::function<void(const std::string& key, bool enabled)> on_set_event_toggle;
+  std::function<void(KeyHoldMode)> on_set_key_hold_mode;
   std::function<void()> on_preview;
   std::function<void()> on_open_sounds_dir;
   std::function<void()> on_reload_custom;

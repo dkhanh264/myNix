@@ -3,6 +3,7 @@ PKG_CONFIG ?= pkg-config
 
 PREFIX ?= /usr/local
 PROFILES_DIR ?= $(PREFIX)/share/keyboardsound/sounds/profiles
+MOUSE_DIR ?= $(PREFIX)/share/keyboardsound/sounds/mouse
 ICONS_DIR ?= $(PREFIX)/share/keyboardsound/icons
 
 PULSE_CFLAGS := $(shell $(PKG_CONFIG) --cflags libpulse)
@@ -13,6 +14,7 @@ SYSTEMD_LIBS := $(shell $(PKG_CONFIG) --libs libsystemd)
 CXXFLAGS ?= -O2
 CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -pthread $(PULSE_CFLAGS) $(SYSTEMD_CFLAGS) \
             -DKEYBOARDSOUND_DEFAULT_PROFILES_DIR=\"$(PROFILES_DIR)\" \
+            -DKEYBOARDSOUND_DEFAULT_MOUSE_DIR=\"$(MOUSE_DIR)\" \
             -DKEYBOARDSOUND_DEFAULT_ICONS_DIR=\"$(ICONS_DIR)\"
 LDFLAGS += -pthread $(PULSE_LIBS) $(SYSTEMD_LIBS) -lm
 

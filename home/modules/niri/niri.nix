@@ -56,7 +56,7 @@
         mode "1920x1080@179.961"
         scale 1.0
         position x=1920 y=0
-        variable-refresh-rate
+        variable-refresh-rate on-demand=true
     }
 
     // External display fallback via HDMI (HDMI-A-1)
@@ -71,7 +71,6 @@
 
     // Debug flags
     debug {
-        disable-cursor-plane
         render-drm-device "/dev/dri/renderD128"
     }
 
@@ -164,7 +163,7 @@
 
     // Compositor background blur settings (frosted glass)
     blur {
-        passes 3
+        passes 1
         offset 2.2
         noise 0.015
         saturation 1.05

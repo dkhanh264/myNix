@@ -12,6 +12,8 @@ namespace ks {
 namespace {
 
 constexpr std::size_t kMixChunkFrames = 512;
+constexpr std::size_t kStereoChannels = 2;
+constexpr std::size_t kStereoFrameBytes = kStereoChannels * sizeof(float);
 
 void UnrefOp(pa_operation* op) {
   if (op) {
@@ -19,14 +21,25 @@ void UnrefOp(pa_operation* op) {
   }
 }
 
+inline float SoftLimit(float x) {
+  constexpr float kKnee = 0.80f;
+  const float ax = std::abs(x);
+  if (ax <= kKnee) return x;
+  const float excess = (ax - kKnee) / (1.0f - kKnee);
+  const float shaped = kKnee + (1.0f - kKnee) * std::tanh(excess);
+  return x < 0.0f ? -shaped : shaped;
+}
+
 }  // namespace
 
 LowLatencyAudioEngine::LowLatencyAudioEngine(
     std::filesystem::path profiles_dir,
+    std::filesystem::path mouse_dir,
     std::filesystem::path custom_sounds_dir)
     : profiles_dir_(std::move(profiles_dir)),
+      mouse_dir_(std::move(mouse_dir)),
       custom_sounds_dir_(std::move(custom_sounds_dir)) {
-  SetProfile(SoundProfile::Rainy75);
+  SetProfiles(SoundProfile::Rainy75, MouseProfile::Default);
 }
 
 LowLatencyAudioEngine::~LowLatencyAudioEngine() {
@@ -68,7 +81,6 @@ bool LowLatencyAudioEngine::ConnectPulseLocked() {
   pa_proplist* ctx_props = pa_proplist_new();
   pa_proplist_sets(ctx_props, PA_PROP_APPLICATION_NAME, "KeyboardSound");
   pa_proplist_sets(ctx_props, PA_PROP_APPLICATION_ID, "keyboardsound");
-  pa_proplist_sets(ctx_props, PA_PROP_MEDIA_ROLE, "event");
 
   context_ = pa_context_new_with_proplist(api, "KeyboardSound", ctx_props);
   pa_proplist_free(ctx_props);
@@ -125,11 +137,10 @@ bool LowLatencyAudioEngine::ConnectPulseLocked() {
   pa_sample_spec ss{};
   ss.format = PA_SAMPLE_FLOAT32LE;
   ss.rate = static_cast<std::uint32_t>(kSampleRate);
-  ss.channels = 1;
+  ss.channels = static_cast<std::uint8_t>(kStereoChannels);
 
   pa_proplist* stream_props = pa_proplist_new();
   pa_proplist_sets(stream_props, PA_PROP_MEDIA_NAME, "Keyboard & Mouse Sound");
-  pa_proplist_sets(stream_props, PA_PROP_MEDIA_ROLE, "event");
 
   stream_ = pa_stream_new_with_proplist(context_, "keyboardsound-output", &ss,
                                         nullptr, stream_props);
@@ -152,10 +163,10 @@ bool LowLatencyAudioEngine::ConnectPulseLocked() {
                                this);
 
   pa_buffer_attr attr{};
-  attr.maxlength = static_cast<std::uint32_t>(4096 * sizeof(float));
-  attr.tlength = static_cast<std::uint32_t>(512 * sizeof(float));
+  attr.maxlength = static_cast<std::uint32_t>(4096 * kStereoFrameBytes);
+  attr.tlength = static_cast<std::uint32_t>(512 * kStereoFrameBytes);
   attr.prebuf = 0;
-  attr.minreq = static_cast<std::uint32_t>(128 * sizeof(float));
+  attr.minreq = static_cast<std::uint32_t>(128 * kStereoFrameBytes);
   attr.fragsize = static_cast<std::uint32_t>(-1);
 
   const pa_stream_flags_t flags = static_cast<pa_stream_flags_t>(
@@ -255,29 +266,44 @@ void LowLatencyAudioEngine::TickReconnect() {
   }
 }
 
-void LowLatencyAudioEngine::SetProfile(SoundProfile profile,
-                                       std::string* warnings_out) {
+void LowLatencyAudioEngine::SetProfiles(SoundProfile profile,
+                                        MouseProfile mouse_profile,
+                                        std::string* warnings_out) {
   std::string local_warn;
-  auto bank =
-      LoadProfileBank(profile, profiles_dir_, custom_sounds_dir_, &local_warn);
+  auto bank = LoadProfileBank(profile, mouse_profile, profiles_dir_, mouse_dir_,
+                              custom_sounds_dir_, &local_warn);
   {
     std::lock_guard<std::mutex> lock(bank_mutex_);
     active_bank_ = std::move(bank);
   }
   current_profile_.store(profile, std::memory_order_release);
+  current_mouse_profile_.store(mouse_profile, std::memory_order_release);
   if (warnings_out) {
     *warnings_out = local_warn;
   }
 }
 
+void LowLatencyAudioEngine::SetProfile(SoundProfile profile,
+                                       std::string* warnings_out) {
+  SetProfiles(profile, current_mouse_profile_.load(std::memory_order_acquire),
+              warnings_out);
+}
+
+void LowLatencyAudioEngine::SetMouseProfile(MouseProfile mouse_profile,
+                                            std::string* warnings_out) {
+  SetProfiles(current_profile_.load(std::memory_order_acquire), mouse_profile,
+              warnings_out);
+}
+
 std::string LowLatencyAudioEngine::ReloadCustomWavs() {
   std::string warn;
-  SetProfile(SoundProfile::CustomWav, &warn);
+  SetProfiles(SoundProfile::CustomWav,
+              current_mouse_profile_.load(std::memory_order_acquire), &warn);
   return warn;
 }
 
 void LowLatencyAudioEngine::SetVolumePercent(int pct) {
-  const int clamped = std::clamp(pct, 0, 100);
+  const int clamped = std::clamp(pct, 0, kMaxVolumePercent);
   volume_.store(static_cast<float>(clamped) / 100.0f, std::memory_order_release);
 }
 
@@ -288,6 +314,10 @@ int LowLatencyAudioEngine::VolumePercent() const {
 
 SoundProfile LowLatencyAudioEngine::CurrentProfile() const {
   return current_profile_.load(std::memory_order_acquire);
+}
+
+MouseProfile LowLatencyAudioEngine::CurrentMouseProfile() const {
+  return current_mouse_profile_.load(std::memory_order_acquire);
 }
 
 bool LowLatencyAudioEngine::IsAudioDeviceAvailable() const {
@@ -303,7 +333,9 @@ std::string LowLatencyAudioEngine::InitErrorMessage() const {
   return init_error_;
 }
 
-void LowLatencyAudioEngine::Enqueue(SoundKind kind, std::uint16_t code) {
+void LowLatencyAudioEngine::Enqueue(SoundKind kind,
+                                    std::uint16_t code,
+                                    float gain_scale) {
   if (shutting_down_.load(std::memory_order_acquire) ||
       !audio_available_.load(std::memory_order_acquire)) {
     return;
@@ -320,7 +352,7 @@ void LowLatencyAudioEngine::Enqueue(SoundKind kind, std::uint16_t code) {
       read_idx_ = (read_idx_ + 1) % kQueueCapacity;
       --queue_count_;
     }
-    queue_[write_idx_] = QueuedSound{kind, hint};
+    queue_[write_idx_] = QueuedSound{kind, hint, gain_scale};
     write_idx_ = (write_idx_ + 1) % kQueueCapacity;
     ++queue_count_;
   }
@@ -335,7 +367,7 @@ void LowLatencyAudioEngine::Enqueue(SoundKind kind, std::uint16_t code) {
       const std::size_t writable = pa_stream_writable_size(stream_);
       if (writable > 0) {
         const std::size_t chunk_bytes =
-            std::min(writable, kMixChunkFrames * sizeof(float));
+            std::min(writable, kMixChunkFrames * kStereoFrameBytes);
         MixAndWriteLocked(stream_, chunk_bytes);
       }
     }
@@ -483,7 +515,7 @@ void LowLatencyAudioEngine::SpawnVoicesFromQueueLocked(float volume) {
     const auto& sample = variants[item.variant_hint % variants.size()];
     if (sample.empty()) continue;
 
-    float gain = volume;
+    float gain = volume * item.gain_scale;
     if (variants.size() > 1) {
       gain *= (0.94f + 0.01f * static_cast<float>(item.variant_hint % 7U));
     }
@@ -524,8 +556,9 @@ void LowLatencyAudioEngine::MixAndWriteLocked(pa_stream* s, std::size_t nbytes) 
   const float vol = volume_.load(std::memory_order_acquire);
   SpawnVoicesFromQueueLocked(vol);
 
-  std::size_t frames_remaining = nbytes / sizeof(float);
+  std::size_t frames_remaining = nbytes / kStereoFrameBytes;
   std::array<float, kMixChunkFrames> mix_buf{};
+  std::array<float, kMixChunkFrames * kStereoChannels> stereo_buf{};
 
   while (frames_remaining > 0) {
     const std::size_t frames = std::min(frames_remaining, kMixChunkFrames);
@@ -538,7 +571,7 @@ void LowLatencyAudioEngine::MixAndWriteLocked(pa_stream* s, std::size_t nbytes) 
       const std::size_t avail = voice.length - voice.pos;
       const std::size_t take = std::min(frames, avail);
       const float* src = voice.data + voice.pos;
-      const float g = voice.gain;
+      const float g = voice.gain * kBaseOutputGain;
       for (std::size_t i = 0; i < take; ++i) {
         mix_buf[i] += src[i] * g;
       }
@@ -555,15 +588,16 @@ void LowLatencyAudioEngine::MixAndWriteLocked(pa_stream* s, std::size_t nbytes) 
     if (any_active) {
       idle_frames_ = 0;
       for (std::size_t i = 0; i < frames; ++i) {
-        if (std::abs(mix_buf[i]) > 0.95f) {
-          mix_buf[i] = std::tanh(mix_buf[i]);
-        }
+        const float out = SoftLimit(mix_buf[i]);
+        stereo_buf[i * 2] = out;
+        stereo_buf[i * 2 + 1] = out;
       }
     } else {
       idle_frames_ += frames;
+      std::fill_n(stereo_buf.data(), frames * kStereoChannels, 0.0f);
     }
 
-    pa_stream_write(s, mix_buf.data(), frames * sizeof(float), nullptr, 0,
+    pa_stream_write(s, stereo_buf.data(), frames * kStereoFrameBytes, nullptr, 0,
                     PA_SEEK_RELATIVE);
     frames_remaining -= frames;
   }

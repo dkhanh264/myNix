@@ -22,6 +22,7 @@ namespace ks {
 class LowLatencyAudioEngine {
  public:
   LowLatencyAudioEngine(std::filesystem::path profiles_dir,
+                        std::filesystem::path mouse_dir,
                         std::filesystem::path custom_sounds_dir);
   ~LowLatencyAudioEngine();
 
@@ -33,28 +34,36 @@ class LowLatencyAudioEngine {
 
   void TickReconnect();
 
+  void SetProfiles(SoundProfile profile,
+                   MouseProfile mouse_profile,
+                   std::string* warnings_out = nullptr);
   void SetProfile(SoundProfile profile, std::string* warnings_out = nullptr);
+  void SetMouseProfile(MouseProfile mouse_profile,
+                       std::string* warnings_out = nullptr);
   std::string ReloadCustomWavs();
 
   void SetVolumePercent(int pct);
   int VolumePercent() const;
 
   SoundProfile CurrentProfile() const;
+  MouseProfile CurrentMouseProfile() const;
   bool IsAudioDeviceAvailable() const;
   bool IsCorked() const;
   std::string InitErrorMessage() const;
 
-  void Enqueue(SoundKind kind, std::uint16_t code = 0);
+  void Enqueue(SoundKind kind, std::uint16_t code = 0, float gain_scale = 1.0f);
   void PlayPreviewAsync(bool enable_key_up);
 
  private:
   static constexpr std::size_t kQueueCapacity = 256;
   static constexpr std::size_t kMaxVoices = 32;
   static constexpr std::size_t kAutoCorkIdleFrames = kSampleRate * 5 / 2;  // 2.5s
+  static constexpr float kBaseOutputGain = 2.6f;
 
   struct QueuedSound {
     SoundKind kind = SoundKind::KeyDown;
     std::uint32_t variant_hint = 0;
+    float gain_scale = 1.0f;
   };
 
   struct Voice {
@@ -80,12 +89,14 @@ class LowLatencyAudioEngine {
   void SpawnVoicesFromQueueLocked(float volume);
 
   std::filesystem::path profiles_dir_;
+  std::filesystem::path mouse_dir_;
   std::filesystem::path custom_sounds_dir_;
 
   mutable std::mutex bank_mutex_;
   std::shared_ptr<const SoundBank> active_bank_;
   std::atomic<SoundProfile> current_profile_{SoundProfile::Rainy75};
-  std::atomic<float> volume_{0.71f};
+  std::atomic<MouseProfile> current_mouse_profile_{MouseProfile::Default};
+  std::atomic<float> volume_{1.00f};
   std::atomic<std::uint32_t> variant_counter_{0};
 
   mutable std::mutex queue_mutex_;

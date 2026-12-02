@@ -105,11 +105,9 @@ in
   '';
 
   boot.kernelParams = [
-    "pcie_aspm=force"
-    "pcie_aspm.policy=powersupersave"
-    "nvme_core.default_ps_max_latency_us=0" # Cho phép NVMe SSD vào trạng thái tiết kiệm điện sâu nhất (APST)
+    "nvme_core.default_ps_max_latency_us=0" # Tắt NVMe APST để tránh độ trễ đánh thức SSD gây khựng
     "i915.enable_fbc=1" # Frame Buffer Compression cho Intel iGPU
-    "i915.enable_psr=1" # Panel Self Refresh cho màn hình laptop
+    "i915.enable_psr=0" # Tắt Panel Self Refresh để tránh lỗi kẹt i915_flip D-state và giật lag 144Hz trên Intel Gen 13
   ];
 
   boot.lanzaboote = {
@@ -177,8 +175,8 @@ in
     modesetting.enable = true;
     package = config.boot.kernelPackages.nvidiaPackages.production;
 
-    # 1. Proprietary driver for multi-monitor Wayland stability.
-    open = false;
+    # 1. Open kernel modules (khuyến nghị của NVIDIA cho RTX 4060 Ada Lovelace + driver 595+).
+    open = true;
 
     # 2. Dynamic Power Management (RTD3) - Tự động tắt dGPU (D3cold 0W) khi không dùng
     powerManagement.enable = true;
@@ -310,10 +308,12 @@ in
     "vm.page-cluster" = 0; # Optimize single-page compression/decompression for zRAM
     "vm.max_map_count" = 1048576; # Max mmap limit for JVM, Android Studio, IDEs, and Electron
 
-    # Tối ưu hóa năng lượng: giảm số lần đánh thức CPU & ổ đĩa SSD
+    # Tối ưu hóa hiệu năng I/O mượt mà khi dùng nguồn AC (eco.sh tự xử lý khi dùng pin)
     "kernel.nmi_watchdog" = 0; # Tắt ngắt NMI định kỳ để CPU đạt Package C-states sâu
-    "vm.dirty_writeback_centisecs" = 1500; # 15s ghi đĩa định kỳ thay vì 5s, để NVMe SSD ở chế độ ngủ (APST)
-    "vm.laptop_mode" = 5; # Tối ưu hóa I/O caching khi dùng pin
+    "vm.dirty_writeback_centisecs" = 500; # Xả dirty pages đều đặn mỗi 5s tránh khựng I/O theo đợt
+    "vm.dirty_background_ratio" = 5;
+    "vm.dirty_ratio" = 10;
+    "vm.laptop_mode" = 0; # Không gom I/O theo kiểu laptop_mode mặc định khi cắm sạc
   };
 
   services.fstrim.enable = true;
@@ -345,10 +345,6 @@ in
 
   services.udev.extraRules = ''
     ACTION=="add|change", SUBSYSTEM=="platform", DRIVERS=="ideapad_acpi", ATTR{conservation_mode}!="", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys%p/conservation_mode"
-    # Autosuspend cho các thiết bị USB rảnh rỗi (ngoại trừ chuột & bàn phím HID để tránh lag)
-    ACTION=="add", SUBSYSTEM=="usb", ATTR{power/control}=="*", ATTR{bInterfaceClass}!="03", ATTR{power/control}="auto"
-    # Runtime Power Management cho tất cả thiết bị PCI (Ethernet Realtek, NVMe SSD, WiFi...)
-    ACTION=="add", SUBSYSTEM=="pci", ATTR{power/control}="auto"
   '';
 
   # Tiết kiệm pin tối đa khi gập máy laptop

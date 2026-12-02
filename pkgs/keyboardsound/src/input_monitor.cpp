@@ -413,11 +413,20 @@ void InputMonitor::HandleKeyRepeat(OpenDevice& dev,
     dev.held_keys.emplace(code, KeyTiming{now, now});
     return;
   }
-  if (now - it->second.last_hold_ms >= 45) {
+
+  const auto mode = key_hold_mode.load(std::memory_order_acquire);
+  if (mode == KeyHoldMode::Off) return;
+  if (mode == KeyHoldMode::BackspaceOnly && code != KEY_BACKSPACE) return;
+
+  const std::int64_t interval_ms = (code == KEY_BACKSPACE) ? 55 : 45;
+  if (now - it->second.last_hold_ms >= interval_ms) {
     it->second.last_hold_ms = now;
-    if (enable_key_hold.load(std::memory_order_acquire) &&
-        !muted.load(std::memory_order_acquire)) {
-      audio_.Enqueue(SoundKind::KeyHold, code);
+    if (!muted.load(std::memory_order_acquire)) {
+      if (code == KEY_BACKSPACE) {
+        audio_.Enqueue(SoundKind::KeyBackspace, KEY_BACKSPACE, 0.78f);
+      } else {
+        audio_.Enqueue(SoundKind::KeyHold, code, 1.0f);
+      }
     }
     RecordEvent("Key Hold: " + KeyCodeName(code));
   }
@@ -441,15 +450,23 @@ void InputMonitor::HandleMouseButton(SoundKind kind, const char* label) {
 }
 
 void InputMonitor::PollHeldKeys() {
-  if (!enable_key_hold.load(std::memory_order_acquire)) return;
+  const auto mode = key_hold_mode.load(std::memory_order_acquire);
+  if (mode == KeyHoldMode::Off) return;
   const std::int64_t now = NowMs();
 
   for (auto& [fd, dev] : devices_by_fd_) {
     for (auto& [code, timing] : dev.held_keys) {
+      if (mode == KeyHoldMode::BackspaceOnly && code != KEY_BACKSPACE) {
+        continue;
+      }
       if (now - timing.down_ms >= 300 && now - timing.last_hold_ms >= 90) {
         timing.last_hold_ms = now;
         if (!muted.load(std::memory_order_acquire)) {
-          audio_.Enqueue(SoundKind::KeyHold, code);
+          if (code == KEY_BACKSPACE) {
+            audio_.Enqueue(SoundKind::KeyBackspace, KEY_BACKSPACE, 0.78f);
+          } else {
+            audio_.Enqueue(SoundKind::KeyHold, code, 1.0f);
+          }
         }
         RecordEvent("Key Hold: " + KeyCodeName(code));
       }
@@ -460,6 +477,13 @@ void InputMonitor::PollHeldKeys() {
 bool InputMonitor::HasHeldKeys() const {
   for (const auto& [fd, dev] : devices_by_fd_) {
     if (!dev.held_keys.empty()) return true;
+  }
+  return false;
+}
+
+bool InputMonitor::IsKeyHeld(std::uint16_t code) const {
+  for (const auto& [fd, dev] : devices_by_fd_) {
+    if (dev.held_keys.count(code) > 0) return true;
   }
   return false;
 }

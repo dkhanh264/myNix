@@ -248,10 +248,10 @@ _set_eco() {
   fi
   echo "  ✓ CPU: power-saver • Tắt Turbo Boost & giới hạn 60% P-state (giảm triệt để điện năng CPU HX)"
 
-  # 3. PCIe: Tiết kiệm điện sâu nhất (powersupersave & autosuspend toàn hệ thống)
+  # 3. PCIe: Tiết kiệm điện sâu nhất (thử powersupersave, fallback powersave nếu BIOS không cho phép)
   local aspm="/sys/module/pcie_aspm/parameters/policy"
   if [[ -f "$aspm" ]]; then
-    { echo powersupersave > "$aspm"; } 2>/dev/null || sudo -n sh -c "echo powersupersave > '$aspm'" 2>/dev/null || true
+    { echo powersupersave > "$aspm" || echo powersave > "$aspm"; } 2>/dev/null || sudo -n sh -c "echo powersupersave > '$aspm' || echo powersave > '$aspm'" 2>/dev/null || true
   fi
   local pci_dev
   for pci_dev in /sys/bus/pci/devices/*/power/control; do
@@ -259,7 +259,7 @@ _set_eco() {
       { echo auto > "$pci_dev"; } 2>/dev/null || true
     fi
   done
-  echo "  ✓ PCIe: Kích hoạt powersupersave & Runtime PM (NVMe, WiFi, Realtek, Chipset)"
+  echo "  ✓ PCIe: Kích hoạt powersupersave/powersave & Runtime PM (NVMe, WiFi, Realtek, Chipset)"
 
   # 4. GPU: Đảm bảo runtime power management của dGPU là auto
   local nvd_pm="/sys/bus/pci/devices/0000:01:00.0/power/control"
@@ -335,10 +335,20 @@ _set_normal() {
   fi
   echo "  ✓ CPU: balanced • Bật Turbo Boost & 100% P-state (tối đa 4.9 GHz)"
 
-  # 3. PCIe: Khôi phục chính sách mặc định
+  # 3. PCIe: Khôi phục chính sách mặc định & đưa Runtime PM PCI về on (giữ auto cho dGPU RTD3)
   local aspm="/sys/module/pcie_aspm/parameters/policy"
   if [[ -f "$aspm" ]]; then
     { echo default > "$aspm"; } 2>/dev/null || sudo -n sh -c "echo default > '$aspm'" 2>/dev/null || true
+  fi
+  local pci_dev
+  for pci_dev in /sys/bus/pci/devices/*/power/control; do
+    if [[ -f "$pci_dev" && "$pci_dev" != "/sys/bus/pci/devices/0000:01:00.0/power/control" ]]; then
+      { echo on > "$pci_dev"; } 2>/dev/null || true
+    fi
+  done
+  local nvd_pm="/sys/bus/pci/devices/0000:01:00.0/power/control"
+  if [[ -f "$nvd_pm" ]]; then
+    { echo auto > "$nvd_pm"; } 2>/dev/null || true
   fi
 
   # 4. WiFi: High performance

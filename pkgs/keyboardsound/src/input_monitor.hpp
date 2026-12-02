@@ -52,13 +52,14 @@ class InputMonitor {
   void ProcessPendingRetries();
 
   bool HasHeldKeys() const;
+  bool IsKeyHeld(std::uint16_t code) const;
   bool HasPendingRetries() const { return !pending_retries_.empty(); }
   std::vector<MonitoredDeviceInfo> ListDevices() const;
 
   // Configuration flags synchronized with daemon
   std::atomic<bool> muted{false};
   std::atomic<bool> enable_key_press{true};
-  std::atomic<bool> enable_key_hold{false};
+  std::atomic<KeyHoldMode> key_hold_mode{KeyHoldMode::BackspaceOnly};
   std::atomic<bool> enable_key_up{true};
   std::atomic<bool> enable_mouse_click{true};
 

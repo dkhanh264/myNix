@@ -12,8 +12,10 @@ namespace ks {
 
 inline constexpr int kSampleRate = 48000;
 inline constexpr std::size_t kSoundKindCount = 15;
-inline constexpr std::size_t kProfileCount = 6;
+inline constexpr std::size_t kProfileCount = 12;
+inline constexpr std::size_t kMouseProfileCount = 7;
 inline constexpr std::size_t kMaxWavDurationSamples = kSampleRate * 2;
+inline constexpr int kMaxVolumePercent = 200;
 
 enum class SoundKind : int {
   KeyDown = 0,
@@ -62,7 +64,13 @@ enum class SoundProfile : int {
   LubedTactile = 2,
   DeepThocky = 3,
   HhkbTopre = 4,
-  CustomWav = 5,
+  CherryMxBlue = 5,
+  HolyPanda = 6,
+  BlackInk = 7,
+  MarblyPeFoam = 8,
+  VintageTypewriter = 9,
+  SilentBoba = 10,
+  CustomWav = 11,
 };
 
 struct ProfileInfo {
@@ -83,6 +91,18 @@ inline constexpr std::array<ProfileInfo, kProfileCount> kProfiles = {{
      "Deep Thocky Custom"},
     {SoundProfile::HhkbTopre, "topre", "topre",
      "HHKB Topre - Silent Capacitive"},
+    {SoundProfile::CherryMxBlue, "mx-blue", "mx-blue",
+     "Cherry MX Blue - Clicky"},
+    {SoundProfile::HolyPanda, "holy-panda", "holy-panda",
+     "Holy Panda - Poppy Tactile"},
+    {SoundProfile::BlackInk, "black-ink", "black-ink",
+     "Gateron Black Ink - Deep Linear"},
+    {SoundProfile::MarblyPeFoam, "marbly", "marbly",
+     "PE Foam Marbly - Mahjong"},
+    {SoundProfile::VintageTypewriter, "typewriter", "typewriter",
+     "Vintage Typewriter - Mechanical"},
+    {SoundProfile::SilentBoba, "silent-boba", "silent-boba",
+     "Silent Boba U4 - Whisper"},
     {SoundProfile::CustomWav, "custom", "",
      "Custom WAV (~/.config/keyboardsound/sounds/)"},
 }};
@@ -90,6 +110,60 @@ inline constexpr std::array<ProfileInfo, kProfileCount> kProfiles = {{
 inline const ProfileInfo& GetProfileInfo(SoundProfile profile) {
   const auto idx = static_cast<std::size_t>(profile);
   return idx < kProfiles.size() ? kProfiles[idx] : kProfiles[1];
+}
+
+enum class MouseProfile : int {
+  Default = 0,
+  GamingOmron = 1,
+  SilentSoft = 2,
+  CreamyThock = 3,
+  HeavyRetro = 4,
+  CrystalPop = 5,
+  CustomWav = 6,
+};
+
+struct MouseProfileInfo {
+  MouseProfile profile;
+  const char* slug;
+  const char* folder;
+  const char* display_name;
+};
+
+inline constexpr std::array<MouseProfileInfo, kMouseProfileCount> kMouseProfiles = {{
+    {MouseProfile::Default, "default", "default",
+     "Standard Crisp (Mặc định)"},
+    {MouseProfile::GamingOmron, "gaming-omron", "gaming-omron",
+     "Gaming Omron - Snappy"},
+    {MouseProfile::SilentSoft, "silent-soft", "silent-soft",
+     "Silent Mute - Êm dịu"},
+    {MouseProfile::CreamyThock, "creamy-thock", "creamy-thock",
+     "Creamy Thock - Trầm ấm"},
+    {MouseProfile::HeavyRetro, "heavy-retro", "heavy-retro",
+     "Heavy Retro - Đầm tay"},
+    {MouseProfile::CrystalPop, "crystal-pop", "crystal-pop",
+     "Crystal Pop - Trong sáng"},
+    {MouseProfile::CustomWav, "custom", "",
+     "Custom Mouse WAV (~/.config/keyboardsound/sounds/)"},
+}};
+
+inline const MouseProfileInfo& GetMouseProfileInfo(MouseProfile profile) {
+  const auto idx = static_cast<std::size_t>(profile);
+  return idx < kMouseProfiles.size() ? kMouseProfiles[idx] : kMouseProfiles[0];
+}
+
+enum class KeyHoldMode : int {
+  Off = 0,
+  BackspaceOnly = 1,
+  All = 2,
+};
+
+inline const char* KeyHoldModeSlug(KeyHoldMode mode) {
+  switch (mode) {
+    case KeyHoldMode::Off: return "off";
+    case KeyHoldMode::BackspaceOnly: return "backspace";
+    case KeyHoldMode::All: return "all";
+  }
+  return "backspace";
 }
 
 inline std::string ToLowerAscii(std::string_view input) {
@@ -118,21 +192,79 @@ inline std::optional<SoundProfile> ParseProfile(std::string_view input) {
   if (lower == "4" || lower == "topre" || lower == "hhkb" || lower == "hhkb-topre") {
     return SoundProfile::HhkbTopre;
   }
-  if (lower == "5" || lower == "custom" || lower == "custom-wav") {
+  if (lower == "5" || lower == "mx-blue" || lower == "mxblue" || lower == "blue" || lower == "clicky") {
+    return SoundProfile::CherryMxBlue;
+  }
+  if (lower == "6" || lower == "holy-panda" || lower == "holypanda" || lower == "panda") {
+    return SoundProfile::HolyPanda;
+  }
+  if (lower == "7" || lower == "black-ink" || lower == "blackink" || lower == "ink") {
+    return SoundProfile::BlackInk;
+  }
+  if (lower == "8" || lower == "marbly" || lower == "mahjong" || lower == "pe-foam") {
+    return SoundProfile::MarblyPeFoam;
+  }
+  if (lower == "9" || lower == "typewriter" || lower == "vintage" || lower == "ibm") {
+    return SoundProfile::VintageTypewriter;
+  }
+  if (lower == "10" || lower == "silent-boba" || lower == "silentboba" || lower == "boba" || lower == "silent") {
+    return SoundProfile::SilentBoba;
+  }
+  if (lower == "11" || lower == "custom" || lower == "custom-wav") {
     return SoundProfile::CustomWav;
   }
   return std::nullopt;
 }
 
-// First-run defaults mirror /home/dk/dev/KeyboardSound/settings.cfg
+inline std::optional<MouseProfile> ParseMouseProfile(std::string_view input) {
+  const std::string lower = ToLowerAscii(input);
+  if (lower == "0" || lower == "default" || lower == "standard") {
+    return MouseProfile::Default;
+  }
+  if (lower == "1" || lower == "gaming-omron" || lower == "omron" || lower == "gaming") {
+    return MouseProfile::GamingOmron;
+  }
+  if (lower == "2" || lower == "silent-soft" || lower == "silent" || lower == "mute") {
+    return MouseProfile::SilentSoft;
+  }
+  if (lower == "3" || lower == "creamy-thock" || lower == "creamy" || lower == "thock") {
+    return MouseProfile::CreamyThock;
+  }
+  if (lower == "4" || lower == "heavy-retro" || lower == "heavy" || lower == "retro") {
+    return MouseProfile::HeavyRetro;
+  }
+  if (lower == "5" || lower == "crystal-pop" || lower == "crystal" || lower == "pop") {
+    return MouseProfile::CrystalPop;
+  }
+  if (lower == "6" || lower == "custom" || lower == "custom-wav") {
+    return MouseProfile::CustomWav;
+  }
+  return std::nullopt;
+}
+
+inline std::optional<KeyHoldMode> ParseKeyHoldMode(std::string_view input) {
+  const std::string lower = ToLowerAscii(input);
+  if (lower == "0" || lower == "off" || lower == "false" || lower == "none") {
+    return KeyHoldMode::Off;
+  }
+  if (lower == "1" || lower == "backspace" || lower == "bs" || lower == "backspace-only") {
+    return KeyHoldMode::BackspaceOnly;
+  }
+  if (lower == "2" || lower == "all" || lower == "on" || lower == "true") {
+    return KeyHoldMode::All;
+  }
+  return std::nullopt;
+}
+
 struct AppConfig {
   bool key_press = true;
-  bool key_hold = false;
+  KeyHoldMode key_hold = KeyHoldMode::BackspaceOnly;
   bool key_up = true;
   bool mouse_click = true;
   bool muted = false;
-  int volume = 71;
+  int volume = 100;
   SoundProfile profile = SoundProfile::Rainy75;
+  MouseProfile mouse_profile = MouseProfile::Default;
 };
 
 inline std::string KeyCodeName(std::uint16_t code) {

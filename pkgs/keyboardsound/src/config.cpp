@@ -10,6 +10,10 @@
 #define KEYBOARDSOUND_DEFAULT_PROFILES_DIR "/usr/local/share/keyboardsound/sounds/profiles"
 #endif
 
+#ifndef KEYBOARDSOUND_DEFAULT_MOUSE_DIR
+#define KEYBOARDSOUND_DEFAULT_MOUSE_DIR "/usr/local/share/keyboardsound/sounds/mouse"
+#endif
+
 #ifndef KEYBOARDSOUND_DEFAULT_ICONS_DIR
 #define KEYBOARDSOUND_DEFAULT_ICONS_DIR "/usr/local/share/keyboardsound/icons"
 #endif
@@ -93,6 +97,27 @@ std::filesystem::path DefaultProfilesDir() {
   return compiled;
 }
 
+std::filesystem::path DefaultMouseDir() {
+  if (const char* env_dir = std::getenv("KEYBOARDSOUND_MOUSE_DIR");
+      env_dir && env_dir[0] != '\0') {
+    return std::filesystem::path(env_dir);
+  }
+  std::error_code ec;
+  const std::filesystem::path compiled(KEYBOARDSOUND_DEFAULT_MOUSE_DIR);
+  if (std::filesystem::is_directory(compiled, ec)) {
+    return compiled;
+  }
+  const std::filesystem::path local_rel("sounds/mouse");
+  if (std::filesystem::is_directory(local_rel, ec)) {
+    return std::filesystem::absolute(local_rel, ec);
+  }
+  const std::filesystem::path parent_rel("../sounds/mouse");
+  if (std::filesystem::is_directory(parent_rel, ec)) {
+    return std::filesystem::absolute(parent_rel, ec);
+  }
+  return compiled;
+}
+
 std::filesystem::path DefaultIconsDir() {
   if (const char* env_dir = std::getenv("KEYBOARDSOUND_ICONS_DIR");
       env_dir && env_dir[0] != '\0') {
@@ -138,7 +163,14 @@ bool LoadConfig(const std::filesystem::path& config_path, AppConfig& cfg) {
     if (key == "KeyPress") {
       cfg.key_press = ParseBoolValue(val, cfg.key_press);
     } else if (key == "KeyHold") {
-      cfg.key_hold = ParseBoolValue(val, cfg.key_hold);
+      const std::string lower = ToLowerAscii(val);
+      if (lower == "0" || lower == "false" || lower == "off" || lower == "none") {
+        cfg.key_hold = KeyHoldMode::Off;
+      } else if (lower == "backspace" || lower == "bs" || lower == "backspace-only") {
+        cfg.key_hold = KeyHoldMode::BackspaceOnly;
+      } else if (lower == "1" || lower == "2" || lower == "all" || lower == "on" || lower == "true") {
+        cfg.key_hold = KeyHoldMode::All;
+      }
     } else if (key == "KeyUp") {
       cfg.key_up = ParseBoolValue(val, cfg.key_up);
     } else if (key == "MouseClick") {
@@ -147,12 +179,16 @@ bool LoadConfig(const std::filesystem::path& config_path, AppConfig& cfg) {
       cfg.muted = ParseBoolValue(val, cfg.muted);
     } else if (key == "Volume") {
       try {
-        cfg.volume = std::clamp(std::stoi(val), 0, 100);
+        cfg.volume = std::clamp(std::stoi(val), 0, kMaxVolumePercent);
       } catch (...) {
       }
     } else if (key == "Profile") {
       if (auto parsed = ParseProfile(val); parsed.has_value()) {
         cfg.profile = *parsed;
+      }
+    } else if (key == "MouseProfile") {
+      if (auto parsed = ParseMouseProfile(val); parsed.has_value()) {
+        cfg.mouse_profile = *parsed;
       }
     }
   }
@@ -174,12 +210,13 @@ bool SaveConfigAtomic(const std::filesystem::path& config_path,
     std::ofstream os(tmp_path, std::ios::trunc);
     if (!os) return false;
     os << "KeyPress=" << (cfg.key_press ? "1" : "0") << "\n";
-    os << "KeyHold=" << (cfg.key_hold ? "1" : "0") << "\n";
+    os << "KeyHold=" << KeyHoldModeSlug(cfg.key_hold) << "\n";
     os << "KeyUp=" << (cfg.key_up ? "1" : "0") << "\n";
     os << "MouseClick=" << (cfg.mouse_click ? "1" : "0") << "\n";
     os << "Muted=" << (cfg.muted ? "1" : "0") << "\n";
-    os << "Volume=" << std::clamp(cfg.volume, 0, 100) << "\n";
-    os << "Profile=" << static_cast<int>(cfg.profile) << "\n";
+    os << "Volume=" << std::clamp(cfg.volume, 0, kMaxVolumePercent) << "\n";
+    os << "Profile=" << GetProfileInfo(cfg.profile).slug << "\n";
+    os << "MouseProfile=" << GetMouseProfileInfo(cfg.mouse_profile).slug << "\n";
     os.flush();
     if (!os) return false;
   }

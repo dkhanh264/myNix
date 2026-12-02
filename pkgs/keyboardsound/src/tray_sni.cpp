@@ -19,7 +19,7 @@ namespace ks {
 namespace {
 
 constexpr int kPixmapSize = 24;
-constexpr std::array<int, 6> kVolumePresets = {100, 85, 70, 50, 30, 15};
+constexpr std::array<int, 7> kVolumePresets = {200, 150, 125, 100, 75, 50, 25};
 
 struct MenuEntry {
   std::int32_t id = 0;
@@ -103,9 +103,28 @@ const char* ShortProfileLabel(SoundProfile p) {
     case SoundProfile::LubedTactile: return "Lubed Tactile";
     case SoundProfile::DeepThocky: return "Deep Thocky";
     case SoundProfile::HhkbTopre: return "HHKB Topre";
+    case SoundProfile::CherryMxBlue: return "Cherry MX Blue";
+    case SoundProfile::HolyPanda: return "Holy Panda";
+    case SoundProfile::BlackInk: return "Gateron Black Ink";
+    case SoundProfile::MarblyPeFoam: return "PE Foam Marbly";
+    case SoundProfile::VintageTypewriter: return "Vintage Typewriter";
+    case SoundProfile::SilentBoba: return "Silent Boba U4";
     case SoundProfile::CustomWav: return "Custom WAV";
   }
   return "Rainy 75";
+}
+
+const char* ShortMouseLabel(MouseProfile mp) {
+  switch (mp) {
+    case MouseProfile::Default: return "Standard Crisp";
+    case MouseProfile::GamingOmron: return "Gaming Omron";
+    case MouseProfile::SilentSoft: return "Silent Mute";
+    case MouseProfile::CreamyThock: return "Creamy Thock";
+    case MouseProfile::HeavyRetro: return "Heavy Retro";
+    case MouseProfile::CrystalPop: return "Crystal Pop";
+    case MouseProfile::CustomWav: return "Custom Mouse WAV";
+  }
+  return "Standard Crisp";
 }
 
 MenuEntry BuildMenuTree(const AppConfig& cfg) {
@@ -131,10 +150,10 @@ MenuEntry BuildMenuTree(const AppConfig& cfg) {
   sep1.is_separator = true;
   root.children.push_back(std::move(sep1));
 
-  // Submenu: Profiles
+  // Submenu: Keyboard Profiles (100..111)
   MenuEntry profiles;
   profiles.id = 10;
-  profiles.label = "Bộ âm thanh";
+  profiles.label = "Tiếng bàn phím";
   profiles.has_children = true;
   for (int i = 0; i < static_cast<int>(kProfileCount); ++i) {
     const auto prof = static_cast<SoundProfile>(i);
@@ -147,7 +166,23 @@ MenuEntry BuildMenuTree(const AppConfig& cfg) {
   }
   root.children.push_back(std::move(profiles));
 
-  // Submenu: Volume
+  // Submenu: Mouse Profiles (150..156)
+  MenuEntry mouse_profiles;
+  mouse_profiles.id = 15;
+  mouse_profiles.label = "Tiếng chuột";
+  mouse_profiles.has_children = true;
+  for (int i = 0; i < static_cast<int>(kMouseProfileCount); ++i) {
+    const auto mp = static_cast<MouseProfile>(i);
+    const bool active = (cfg.mouse_profile == mp);
+    MenuEntry m_entry;
+    m_entry.id = 150 + i;
+    m_entry.label =
+        std::string(active ? "● " : "○ ") + ShortMouseLabel(mp);
+    mouse_profiles.children.push_back(std::move(m_entry));
+  }
+  root.children.push_back(std::move(mouse_profiles));
+
+  // Submenu: Volume (201..216)
   MenuEntry volume;
   volume.id = 20;
   volume.label = "Âm lượng (" + std::to_string(cfg.volume) + "%)";
@@ -179,7 +214,7 @@ MenuEntry BuildMenuTree(const AppConfig& cfg) {
   }
   root.children.push_back(std::move(volume));
 
-  // Submenu: Events
+  // Submenu: Events (301..312)
   MenuEntry events;
   events.id = 30;
   events.label = "Sự kiện âm thanh";
@@ -190,11 +225,6 @@ MenuEntry BuildMenuTree(const AppConfig& cfg) {
     e1.label = std::string(cfg.key_press ? "✓ " : "○ ") + "Gõ phím (Press)";
     events.children.push_back(std::move(e1));
 
-    MenuEntry e2;
-    e2.id = 302;
-    e2.label = std::string(cfg.key_hold ? "✓ " : "○ ") + "Giữ phím (Hold)";
-    events.children.push_back(std::move(e2));
-
     MenuEntry e3;
     e3.id = 303;
     e3.label = std::string(cfg.key_up ? "✓ " : "○ ") + "Nhả phím (Up)";
@@ -204,6 +234,30 @@ MenuEntry BuildMenuTree(const AppConfig& cfg) {
     e4.id = 304;
     e4.label = std::string(cfg.mouse_click ? "✓ " : "○ ") + "Click chuột";
     events.children.push_back(std::move(e4));
+
+    MenuEntry esep;
+    esep.id = 305;
+    esep.is_separator = true;
+    events.children.push_back(std::move(esep));
+
+    MenuEntry h_off;
+    h_off.id = 310;
+    h_off.label = std::string(cfg.key_hold == KeyHoldMode::Off ? "● " : "○ ") +
+                  "Giữ phím: Tắt";
+    events.children.push_back(std::move(h_off));
+
+    MenuEntry h_bs;
+    h_bs.id = 311;
+    h_bs.label =
+        std::string(cfg.key_hold == KeyHoldMode::BackspaceOnly ? "● " : "○ ") +
+        "Giữ phím: Backspace";
+    events.children.push_back(std::move(h_bs));
+
+    MenuEntry h_all;
+    h_all.id = 312;
+    h_all.label = std::string(cfg.key_hold == KeyHoldMode::All ? "● " : "○ ") +
+                  "Giữ phím: Tất cả";
+    events.children.push_back(std::move(h_all));
   }
   root.children.push_back(std::move(events));
 
@@ -382,6 +436,13 @@ void DispatchMenuClick(TraySni* tray, std::int32_t item_id) {
     }
     return;
   }
+  if (item_id >= 150 &&
+      item_id < 150 + static_cast<std::int32_t>(kMouseProfileCount)) {
+    if (cb.on_set_mouse_profile) {
+      cb.on_set_mouse_profile(static_cast<MouseProfile>(item_id - 150));
+    }
+    return;
+  }
   if (item_id == 201) {
     if (cb.on_adjust_volume) cb.on_adjust_volume(10);
     return;
@@ -401,10 +462,6 @@ void DispatchMenuClick(TraySni* tray, std::int32_t item_id) {
     if (cb.on_set_event_toggle) cb.on_set_event_toggle("keypress", !cfg.key_press);
     return;
   }
-  if (item_id == 302) {
-    if (cb.on_set_event_toggle) cb.on_set_event_toggle("keyhold", !cfg.key_hold);
-    return;
-  }
   if (item_id == 303) {
     if (cb.on_set_event_toggle) cb.on_set_event_toggle("keyup", !cfg.key_up);
     return;
@@ -413,6 +470,20 @@ void DispatchMenuClick(TraySni* tray, std::int32_t item_id) {
     if (cb.on_set_event_toggle) {
       cb.on_set_event_toggle("mouseclick", !cfg.mouse_click);
     }
+    return;
+  }
+  if (item_id == 310) {
+    if (cb.on_set_key_hold_mode) cb.on_set_key_hold_mode(KeyHoldMode::Off);
+    return;
+  }
+  if (item_id == 311) {
+    if (cb.on_set_key_hold_mode) {
+      cb.on_set_key_hold_mode(KeyHoldMode::BackspaceOnly);
+    }
+    return;
+  }
+  if (item_id == 312) {
+    if (cb.on_set_key_hold_mode) cb.on_set_key_hold_mode(KeyHoldMode::All);
     return;
   }
   if (item_id == 40) {
@@ -484,7 +555,8 @@ int SniPropGetString(sd_bus* /*bus*/,
   if (std::strcmp(property, "ToolTip") == 0) {
     const std::string& icon_path = tray->CurrentIconPath(cfg.muted);
     const std::string desc =
-        std::string(ShortProfileLabel(cfg.profile)) + " · " +
+        std::string(ShortProfileLabel(cfg.profile)) + " + " +
+        ShortMouseLabel(cfg.mouse_profile) + " · " +
         std::to_string(cfg.volume) + "% · " +
         (cfg.muted ? "Đang tắt (Ctrl+Shift+M)" : "Đang bật");
     int r = sd_bus_message_open_container(reply, 'r', "sa(iiay)ss");

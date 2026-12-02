@@ -31,6 +31,7 @@ struct CommonPaths {
   std::filesystem::path config_path;
   std::filesystem::path custom_sounds_dir;
   std::filesystem::path profiles_dir;
+  std::filesystem::path mouse_dir;
   std::filesystem::path icons_dir;
   std::filesystem::path socket_path;
   std::filesystem::path lock_path;
@@ -86,9 +87,9 @@ void ApplyConfigToEngine(const AppConfig& cfg,
                          LowLatencyAudioEngine& audio,
                          InputMonitor& input) {
   audio.SetVolumePercent(cfg.volume);
-  audio.SetProfile(cfg.profile);
+  audio.SetProfiles(cfg.profile, cfg.mouse_profile);
   input.enable_key_press.store(cfg.key_press, std::memory_order_release);
-  input.enable_key_hold.store(cfg.key_hold, std::memory_order_release);
+  input.key_hold_mode.store(cfg.key_hold, std::memory_order_release);
   input.enable_key_up.store(cfg.key_up, std::memory_order_release);
   input.enable_mouse_click.store(cfg.mouse_click, std::memory_order_release);
   input.muted.store(cfg.muted, std::memory_order_release);
@@ -114,13 +115,16 @@ std::string FormatStatus(const AppConfig& cfg,
                          const InputMonitor& input,
                          const TraySni& tray) {
   const auto& pinfo = GetProfileInfo(audio.CurrentProfile());
+  const auto& minfo = GetMouseProfileInfo(audio.CurrentMouseProfile());
   std::ostringstream os;
   os << "Profile: " << static_cast<int>(audio.CurrentProfile()) << " ("
      << pinfo.slug << " - " << pinfo.display_name << ")\n";
+  os << "MouseProfile: " << static_cast<int>(audio.CurrentMouseProfile())
+     << " (" << minfo.slug << " - " << minfo.display_name << ")\n";
   os << "Volume: " << audio.VolumePercent() << "%\n";
   os << "Muted: " << (cfg.muted ? "yes" : "no") << "\n";
   os << "KeyPress: " << (cfg.key_press ? "on" : "off") << "\n";
-  os << "KeyHold: " << (cfg.key_hold ? "on" : "off") << "\n";
+  os << "KeyHold: " << KeyHoldModeSlug(cfg.key_hold) << "\n";
   os << "KeyUp: " << (cfg.key_up ? "on" : "off") << "\n";
   os << "MouseClick: " << (cfg.mouse_click ? "on" : "off") << "\n";
   os << "Audio: "
@@ -142,6 +146,7 @@ std::string FormatStatus(const AppConfig& cfg,
   os << "ConfigPath: " << paths.config_path.string() << "\n";
   os << "CustomSoundsDir: " << paths.custom_sounds_dir.string() << "\n";
   os << "ProfilesDir: " << paths.profiles_dir.string() << "\n";
+  os << "MouseDir: " << paths.mouse_dir.string() << "\n";
 
   const auto devices = input.ListDevices();
   os << "MonitoredDevices: " << devices.size() << "\n";
@@ -216,7 +221,8 @@ int RunDaemon(const CommonPaths& paths) {
     SaveConfigAtomic(paths.config_path, cfg);
   }
 
-  LowLatencyAudioEngine audio(paths.profiles_dir, paths.custom_sounds_dir);
+  LowLatencyAudioEngine audio(paths.profiles_dir, paths.mouse_dir,
+                              paths.custom_sounds_dir);
   audio.Init(true);
 
   InputMonitor input(audio);
@@ -251,8 +257,24 @@ int RunDaemon(const CommonPaths& paths) {
     if (warn_out) *warn_out = warn;
   };
 
+  auto apply_set_mouse_profile = [&](MouseProfile mp,
+                                     std::string* warn_out = nullptr) {
+    std::string warn;
+    audio.SetMouseProfile(mp, &warn);
+    cfg.mouse_profile = mp;
+    SaveConfigAtomic(paths.config_path, cfg);
+    if (!cfg.muted) {
+      audio.Enqueue(SoundKind::MouseLeft, BTN_LEFT);
+    }
+    const auto& m = GetMouseProfileInfo(mp);
+    ipc.BroadcastEvent(input.TotalEvents(),
+                       std::string("MouseProfile -> ") + m.slug);
+    tray.NotifyStateChanged();
+    if (warn_out) *warn_out = warn;
+  };
+
   auto apply_set_volume = [&](int next_vol, bool play_click = true) {
-    next_vol = std::clamp(next_vol, 0, 100);
+    next_vol = std::clamp(next_vol, 0, kMaxVolumePercent);
     cfg.volume = next_vol;
     audio.SetVolumePercent(next_vol);
     SaveConfigAtomic(paths.config_path, cfg);
@@ -262,13 +284,19 @@ int RunDaemon(const CommonPaths& paths) {
     tray.NotifyStateChanged();
   };
 
+  auto apply_set_key_hold_mode = [&](KeyHoldMode mode) {
+    cfg.key_hold = mode;
+    input.key_hold_mode.store(mode, std::memory_order_release);
+    SaveConfigAtomic(paths.config_path, cfg);
+    ipc.BroadcastEvent(input.TotalEvents(),
+                       std::string("KeyHold -> ") + KeyHoldModeSlug(mode));
+    tray.NotifyStateChanged();
+  };
+
   auto apply_set_event_toggle = [&](const std::string& key, bool enabled) -> bool {
     if (key == "keypress") {
       cfg.key_press = enabled;
       input.enable_key_press.store(enabled, std::memory_order_release);
-    } else if (key == "keyhold") {
-      cfg.key_hold = enabled;
-      input.enable_key_hold.store(enabled, std::memory_order_release);
     } else if (key == "keyup") {
       cfg.key_up = enabled;
       input.enable_key_up.store(enabled, std::memory_order_release);
@@ -316,12 +344,18 @@ int RunDaemon(const CommonPaths& paths) {
     tcb.get_config = [&]() { return cfg; };
     tcb.on_toggle_mute = [&]() { apply_set_mute(!cfg.muted, "Tray"); };
     tcb.on_set_profile = [&](SoundProfile p) { apply_set_profile(p); };
+    tcb.on_set_mouse_profile = [&](MouseProfile mp) {
+      apply_set_mouse_profile(mp);
+    };
     tcb.on_set_volume = [&](int v) { apply_set_volume(v, true); };
     tcb.on_adjust_volume = [&](int delta) {
       apply_set_volume(cfg.volume + delta, true);
     };
     tcb.on_set_event_toggle = [&](const std::string& key, bool en) {
       apply_set_event_toggle(key, en);
+    };
+    tcb.on_set_key_hold_mode = [&](KeyHoldMode mode) {
+      apply_set_key_hold_mode(mode);
     };
     tcb.on_preview = [&]() { audio.PlayPreviewAsync(cfg.key_up); };
     tcb.on_open_sounds_dir = [&]() {
@@ -382,6 +416,28 @@ int RunDaemon(const CommonPaths& paths) {
               if (!warn.empty()) out += " [warn: " + warn + "]";
               return out;
             }
+            if (cmd == "mouse") {
+              std::string arg;
+              iss >> arg;
+              if (arg.empty()) {
+                const auto& m = GetMouseProfileInfo(audio.CurrentMouseProfile());
+                return "OK MouseProfile=" +
+                       std::to_string(static_cast<int>(m.profile)) + " (" +
+                       m.slug + " - " + m.display_name + ")";
+              }
+              auto parsed = ParseMouseProfile(arg);
+              if (!parsed.has_value()) {
+                return "ERR Unknown mouse profile: " + arg;
+              }
+              std::string warn;
+              apply_set_mouse_profile(*parsed, &warn);
+              const auto& m = GetMouseProfileInfo(*parsed);
+              std::string out = "OK MouseProfile=" +
+                                std::to_string(static_cast<int>(m.profile)) +
+                                " (" + m.slug + " - " + m.display_name + ")";
+              if (!warn.empty()) out += " [warn: " + warn + "]";
+              return out;
+            }
             if (cmd == "volume") {
               std::string arg;
               iss >> arg;
@@ -406,6 +462,14 @@ int RunDaemon(const CommonPaths& paths) {
               iss >> key >> val;
               key = ToLowerAscii(key);
               val = ToLowerAscii(val);
+              if (key == "keyhold") {
+                auto mode = ParseKeyHoldMode(val);
+                if (!mode.has_value()) {
+                  return "ERR Invalid keyhold mode (use off|backspace|all)";
+                }
+                apply_set_key_hold_mode(*mode);
+                return std::string("OK keyhold=") + KeyHoldModeSlug(*mode);
+              }
               bool enabled = false;
               if (val == "1" || val == "on" || val == "true") {
                 enabled = true;
@@ -447,7 +511,11 @@ int RunDaemon(const CommonPaths& paths) {
   }
 
   auto compute_timer_interval = [&]() -> int {
-    if (cfg.key_hold && input.HasHeldKeys()) return 30;
+    if (cfg.key_hold == KeyHoldMode::All && input.HasHeldKeys()) return 30;
+    if (cfg.key_hold == KeyHoldMode::BackspaceOnly &&
+        input.IsKeyHeld(KEY_BACKSPACE)) {
+      return 30;
+    }
     if (input.HasPendingRetries()) return 200;
     if (!audio.IsAudioDeviceAvailable()) return 2000;
     return 0;
@@ -539,15 +607,21 @@ int RunSelfTest(bool offline, const CommonPaths& paths) {
       return 1;
     }
 
-    // 3. Validate all 5 built-in profile directories + Custom WAV
+    // 3. Validate all built-in keyboard + mouse profile directories & Custom WAV
     if (!std::filesystem::is_directory(paths.profiles_dir, ec)) {
       std::cerr << "SELF_TEST_FAILED: Missing profiles dir "
                 << paths.profiles_dir << "\n";
       std::filesystem::remove_all(tmp_sounds, ec);
       return 1;
     }
+    if (!std::filesystem::is_directory(paths.mouse_dir, ec)) {
+      std::cerr << "SELF_TEST_FAILED: Missing mouse dir "
+                << paths.mouse_dir << "\n";
+      std::filesystem::remove_all(tmp_sounds, ec);
+      return 1;
+    }
 
-    LowLatencyAudioEngine audio(paths.profiles_dir, tmp_sounds);
+    LowLatencyAudioEngine audio(paths.profiles_dir, paths.mouse_dir, tmp_sounds);
     if (!audio.Init(!offline)) {
       std::cerr << "SELF_TEST_FAILED: Audio init error: "
                 << audio.InitErrorMessage() << "\n";
@@ -585,17 +659,39 @@ int RunSelfTest(bool offline, const CommonPaths& paths) {
 
       if (!offline) {
         audio.Enqueue(SoundKind::KeyDown, KEY_A + p);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         audio.Enqueue(SoundKind::KeySpace, KEY_SPACE);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         audio.Enqueue(SoundKind::KeyBackspace, KEY_BACKSPACE);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         audio.Enqueue(SoundKind::KeySpecial, KEY_ENTER);
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        audio.Enqueue(SoundKind::KeyHold, KEY_A);
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         audio.Enqueue(SoundKind::KeyUp, KEY_A + p);
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
+      }
+    }
+
+    for (int m = 0; m < static_cast<int>(kMouseProfileCount); ++m) {
+      const auto mprof = static_cast<MouseProfile>(m);
+      const auto& minfo = GetMouseProfileInfo(mprof);
+      if (mprof != MouseProfile::CustomWav) {
+        const auto mdir = paths.mouse_dir / minfo.folder;
+        if (!std::filesystem::is_directory(mdir, ec)) {
+          std::cerr << "SELF_TEST_FAILED: Missing mouse folder " << mdir
+                    << "\n";
+          std::filesystem::remove_all(tmp_sounds, ec);
+          return 1;
+        }
+      }
+      std::string warn;
+      audio.SetMouseProfile(mprof, &warn);
+      if (!warn.empty()) {
+        std::cerr << "SELF_TEST_FAILED: Mouse profile " << minfo.slug
+                  << " warning: " << warn << "\n";
+        std::filesystem::remove_all(tmp_sounds, ec);
+        return 1;
+      }
+      if (!offline) {
         audio.Enqueue(SoundKind::MouseLeft, BTN_LEFT);
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         audio.Enqueue(SoundKind::MouseLeftUp, BTN_LEFT);
@@ -648,32 +744,41 @@ int RunSelfTest(bool offline, const CommonPaths& paths) {
 
 void PrintUsage() {
   std::cout
-      << "KeyboardSound (Linux/NixOS native C++20 daemon + CLI)\n\n"
+      << "KeyboardSound v1.2 (Linux/NixOS native C++20 daemon + tray + CLI)\n\n"
       << "Usage:\n"
       << "  keyboardsound <command> [options]\n\n"
       << "Commands:\n"
-      << "  daemon                   Run background input & low-latency audio daemon\n"
-      << "  status                   Show live status, profile, volume, and devices\n"
+      << "  daemon                   Run background daemon (audio + evdev + tray)\n"
+      << "  status                   Show live status, profiles, volume, and devices\n"
       << "  monitor                  Stream live keyboard/mouse events from daemon\n"
-      << "  toggle | mute | unmute   Toggle or set global mute state (hotkey: Ctrl+Shift+M)\n"
-      << "  profile [list | <name>]  List or switch sound profile (0..5 or slug)\n"
-      << "  volume [<0-100|+N|-N>]   Get or set volume percentage\n"
-      << "  set <key> <on|off>       Configure: keypress, keyhold, keyup, mouseclick\n"
+      << "  toggle | mute | unmute   Toggle or set global mute state (Ctrl+Shift+M)\n"
+      << "  profile [list | <name>]  List or switch keyboard sound profile\n"
+      << "  mouse [list | <name>]    List or switch mouse click sound profile\n"
+      << "  volume [<0-200|+N|-N>]   Get or set volume percentage (0..200%)\n"
+      << "  set keypress <on|off>    Enable/disable key press sound\n"
+      << "  set keyup <on|off>       Enable/disable key release sound\n"
+      << "  set mouseclick <on|off>  Enable/disable mouse click sound\n"
+      << "  set keyhold <mode>       Hold repeat mode: off | backspace | all\n"
       << "  preview                  Play a short typing + click preview sequence\n"
       << "  reload                   Reload Custom WAVs from ~/.config/keyboardsound/sounds/\n"
       << "  sounds-dir [--open]      Ensure default WAVs exist and print (or open) custom dir\n"
       << "  self-test [--offline]    Run diagnostics (--offline skips PipeWire/evdev)\n\n"
-      << "Profiles:\n"
-      << "  0  hayyoth        Hayyoth - Studio Mastered\n"
-      << "  1  rainy-75       Rainy 75 - Creamy Thock (default)\n"
-      << "  2  lubed-tactile  Ikki68 Aurora - Lubed Tactile\n"
-      << "  3  thocky         Deep Thocky Custom\n"
-      << "  4  topre          HHKB Topre - Silent Capacitive\n"
-      << "  5  custom         Custom WAV (~/.config/keyboardsound/sounds/)\n\n"
-      << "Options:\n"
+      << "Keyboard Profiles:\n";
+  for (const auto& p : kProfiles) {
+    std::cout << "  " << static_cast<int>(p.profile) << "  " << p.slug
+              << "\t" << p.display_name << "\n";
+  }
+  std::cout << "\nMouse Profiles:\n";
+  for (const auto& m : kMouseProfiles) {
+    std::cout << "  " << static_cast<int>(m.profile) << "  " << m.slug
+              << "\t" << m.display_name << "\n";
+  }
+  std::cout
+      << "\nOptions:\n"
       << "  --config <path>          Override settings.cfg path\n"
       << "  --socket <path>          Override IPC Unix socket path\n"
-      << "  --profiles-dir <path>    Override built-in profiles directory\n"
+      << "  --profiles-dir <path>    Override built-in keyboard profiles dir\n"
+      << "  --mouse-dir <path>       Override built-in mouse profiles dir\n"
       << "  --sounds-dir <path>      Override custom WAV directory\n"
       << "  --icons-dir <path>       Override system tray SVG icons directory\n"
       << "  --no-tray                Disable System Tray icon in daemon mode\n";
@@ -690,6 +795,7 @@ int main(int argc, char** argv) {
   paths.config_path = DefaultConfigPath();
   paths.custom_sounds_dir = DefaultCustomSoundsDir();
   paths.profiles_dir = DefaultProfilesDir();
+  paths.mouse_dir = DefaultMouseDir();
   paths.icons_dir = DefaultIconsDir();
   paths.socket_path = DefaultSocketPath();
   paths.lock_path = DefaultLockPath();
@@ -708,6 +814,8 @@ int main(int argc, char** argv) {
       paths.lock_path += ".lock";
     } else if (arg == "--profiles-dir" && i + 1 < argc) {
       paths.profiles_dir = argv[++i];
+    } else if (arg == "--mouse-dir" && i + 1 < argc) {
+      paths.mouse_dir = argv[++i];
     } else if (arg == "--sounds-dir" && i + 1 < argc) {
       paths.custom_sounds_dir = argv[++i];
     } else if (arg == "--icons-dir" && i + 1 < argc) {
@@ -763,9 +871,18 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  if (cmd == "mouse" && pos_args.size() >= 2 &&
+      ToLowerAscii(pos_args[1]) == "list") {
+    for (const auto& m : kMouseProfiles) {
+      std::cout << static_cast<int>(m.profile) << "  " << m.slug
+                << "\t" << m.display_name << "\n";
+    }
+    return 0;
+  }
+
   if (cmd == "status" || cmd == "toggle" || cmd == "mute" ||
       cmd == "unmute" || cmd == "preview" || cmd == "reload" ||
-      cmd == "profile" || cmd == "volume" || cmd == "set") {
+      cmd == "profile" || cmd == "mouse" || cmd == "volume" || cmd == "set") {
     std::string wire = cmd;
     for (std::size_t i = 1; i < pos_args.size(); ++i) {
       wire += " " + pos_args[i];

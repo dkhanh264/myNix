@@ -7,6 +7,7 @@ let
     import sys
     import time
     import glob
+    import fcntl
     import ctypes
     import struct
     import threading
@@ -19,24 +20,62 @@ let
     IN_OPEN = 0x00000020
     IN_CREATE = 0x00000100
 
+    # V4L2 ioctl constants for VIDIOC_QUERYCAP
+    VIDIOC_QUERYCAP = 0x80685600
+    V4L2_CAP_VIDEO_CAPTURE = 0x00000001
+    V4L2_CAP_DEVICE_CAPS = 0x80000000
+
+    lock = threading.Lock()
+    in_progress = set()
     last_applied = {}
-    COOLDOWN = 4.0
+    COOLDOWN = 10.0
+
+    def is_real_capture_device(dev_path):
+        name = os.path.basename(dev_path)
+        if not name.startswith("video"):
+            return False
+        # Skip virtual cameras (v4l2loopback)
+        if os.path.exists(f"/sys/devices/virtual/video4linux/{name}"):
+            return False
+        try:
+            fd = os.open(dev_path, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                buf = bytearray(104)
+                fcntl.ioctl(fd, VIDIOC_QUERYCAP, buf)
+                caps, dev_caps = struct.unpack_from("II", buf, 84)
+                effective_caps = dev_caps if (caps & V4L2_CAP_DEVICE_CAPS) else caps
+                return bool(effective_caps & V4L2_CAP_VIDEO_CAPTURE)
+            finally:
+                os.close(fd)
+        except OSError:
+            return False
 
     def apply_preset(device):
-        now = time.time()
-        last = last_applied.get(device, 0)
-        if now - last < COOLDOWN:
+        if not is_real_capture_device(device):
             return
-        last_applied[device] = now
+        now = time.time()
+        with lock:
+            if device in in_progress:
+                return
+            if now - last_applied.get(device, 0) < COOLDOWN:
+                return
+            in_progress.add(device)
+            last_applied[device] = now
 
         def _worker():
-            # Delay 1.0s to allow WebRTC/Chromium initialization to finish
-            time.sleep(1.0)
             try:
-                print(f"[camera-watcher] Applying cameractrls preset_1 for {device}")
+                # Delay 1.0s to allow WebRTC/Chromium initialization to finish
+                time.sleep(1.0)
+                print(f"[camera-watcher] Applying cameractrls preset_1 for {device}", flush=True)
                 subprocess.run(["${pkgs.cameractrls-gtk4}/bin/cameractrls", "-d", device, "-c", "preset=load_1"], check=False)
+                # Drain any IN_OPEN triggered by cameractrls itself before clearing in_progress
+                time.sleep(0.5)
             except Exception as e:
-                print(f"[camera-watcher] Error applying preset: {e}")
+                print(f"[camera-watcher] Error applying preset: {e}", flush=True)
+            finally:
+                with lock:
+                    last_applied[device] = time.time()
+                    in_progress.discard(device)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -45,17 +84,17 @@ let
         if fd < 0:
             sys.exit(1)
 
-        # Initial apply on startup for existing devices
-        for dev in glob.glob("/dev/video*"):
-            apply_preset(dev)
-
         libc.inotify_add_watch(fd, b"/dev", IN_CREATE)
 
         watches = {}
-        for dev in glob.glob("/dev/video*"):
-            wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN)
-            if wd >= 0:
-                watches[wd] = dev
+        watched_devs = set()
+        for dev in sorted(glob.glob("/dev/video*")):
+            if is_real_capture_device(dev):
+                apply_preset(dev)
+                wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN)
+                if wd >= 0:
+                    watches[wd] = dev
+                    watched_devs.add(dev)
 
         while True:
             try:
@@ -76,11 +115,14 @@ let
                 if mask & IN_CREATE:
                     if name.startswith("video"):
                         dev = f"/dev/{name}"
-                        time.sleep(1.0)
-                        new_wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN)
-                        if new_wd >= 0:
-                            watches[new_wd] = dev
-                        apply_preset(dev)
+                        time.sleep(0.5)
+                        if is_real_capture_device(dev):
+                            if dev not in watched_devs:
+                                new_wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN)
+                                if new_wd >= 0:
+                                    watches[new_wd] = dev
+                                    watched_devs.add(dev)
+                            apply_preset(dev)
                 elif mask & IN_OPEN:
                     dev = watches.get(wd)
                     if dev:
