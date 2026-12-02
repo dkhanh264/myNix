@@ -84,6 +84,8 @@
     nodejs_22
     codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
     antigravity-nix.packages.${pkgs.stdenv.hostPlatform.system}.google-antigravity-cli
+    antigravity-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
+
     prismlauncher-cracked.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
 }
