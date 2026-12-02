@@ -6,6 +6,7 @@
     ./iriun.nix
     ./zathura.nix
     ./camera.nix
+    ./keyboardsound.nix
     ./spicetify.nix
   ];
 }
