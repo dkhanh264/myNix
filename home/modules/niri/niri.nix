@@ -149,6 +149,13 @@
         backdrop-color "#00000040"
     }
 
+    // Place Serpantinum's blurred overview wallpaper inside Niri's overview backdrop
+    // so it doesn't cover the crisp desktop wallpaper ("wallpaper-bg").
+    layer-rule {
+        match namespace="^wallpaper-overview$"
+        place-within-backdrop true
+    }
+
     screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 
     animations {
