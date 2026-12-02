@@ -10,6 +10,10 @@
 #define KEYBOARDSOUND_DEFAULT_PROFILES_DIR "/usr/local/share/keyboardsound/sounds/profiles"
 #endif
 
+#ifndef KEYBOARDSOUND_DEFAULT_ICONS_DIR
+#define KEYBOARDSOUND_DEFAULT_ICONS_DIR "/usr/local/share/keyboardsound/icons"
+#endif
+
 namespace ks {
 
 namespace {
@@ -85,6 +89,27 @@ std::filesystem::path DefaultProfilesDir() {
   const std::filesystem::path parent_rel("../sounds/profiles");
   if (std::filesystem::is_directory(parent_rel, ec)) {
     return std::filesystem::absolute(parent_rel, ec);
+  }
+  return compiled;
+}
+
+std::filesystem::path DefaultIconsDir() {
+  if (const char* env_dir = std::getenv("KEYBOARDSOUND_ICONS_DIR");
+      env_dir && env_dir[0] != '\0') {
+    return std::filesystem::path(env_dir);
+  }
+  std::error_code ec;
+  const std::filesystem::path compiled(KEYBOARDSOUND_DEFAULT_ICONS_DIR);
+  if (std::filesystem::is_directory(compiled, ec)) {
+    return compiled;
+  }
+  const std::filesystem::path local_rel("icons");
+  if (std::filesystem::is_directory(local_rel, ec)) {
+    return std::filesystem::absolute(local_rel, ec);
+  }
+  const std::filesystem::path linux_rel("linux/icons");
+  if (std::filesystem::is_directory(linux_rel, ec)) {
+    return std::filesystem::absolute(linux_rel, ec);
   }
   return compiled;
 }

@@ -13,6 +13,7 @@ in
         "graphical-session.target"
         "pipewire.service"
         "pipewire-pulse.service"
+        "serpantinum.service"
       ];
       Wants = [ "pipewire-pulse.service" ];
       PartOf = [ "graphical-session.target" ];

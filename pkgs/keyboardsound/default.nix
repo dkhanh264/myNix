@@ -4,13 +4,14 @@
   pkg-config,
   makeWrapper,
   libpulseaudio,
+  systemdLibs,
   libnotify,
   xdg-utils,
 }:
 
 stdenv.mkDerivation {
   pname = "keyboardsound";
-  version = "1.0.0";
+  version = "1.1.0";
 
   src = ./.;
 
@@ -21,19 +22,23 @@ stdenv.mkDerivation {
 
   buildInputs = [
     libpulseaudio
+    systemdLibs
   ];
 
   makeFlags = [
     "PREFIX=$(out)"
     "PROFILES_DIR=$(out)/share/keyboardsound/sounds/profiles"
+    "ICONS_DIR=$(out)/share/keyboardsound/icons"
   ];
 
   postInstall = ''
-    mkdir -p "$out/share/keyboardsound/sounds"
+    mkdir -p "$out/share/keyboardsound/sounds" "$out/share/keyboardsound/icons"
     cp -r sounds/profiles "$out/share/keyboardsound/sounds/profiles"
+    cp -r icons/*.svg "$out/share/keyboardsound/icons/"
 
     wrapProgram "$out/bin/keyboardsound" \
       --set-default KEYBOARDSOUND_PROFILES_DIR "$out/share/keyboardsound/sounds/profiles" \
+      --set-default KEYBOARDSOUND_ICONS_DIR "$out/share/keyboardsound/icons" \
       --prefix PATH : "${lib.makeBinPath [ libnotify xdg-utils ]}"
   '';
 

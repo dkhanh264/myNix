@@ -2,6 +2,7 @@
 #include "config.hpp"
 #include "input_monitor.hpp"
 #include "ipc.hpp"
+#include "tray_sni.hpp"
 #include "types.hpp"
 #include "wav_audio.hpp"
 
@@ -30,8 +31,10 @@ struct CommonPaths {
   std::filesystem::path config_path;
   std::filesystem::path custom_sounds_dir;
   std::filesystem::path profiles_dir;
+  std::filesystem::path icons_dir;
   std::filesystem::path socket_path;
   std::filesystem::path lock_path;
+  bool enable_tray = true;
 };
 
 void SpawnDetached(const std::vector<std::string>& args) {
@@ -108,7 +111,8 @@ void UpdateTimerFd(int timer_fd, int interval_ms) {
 std::string FormatStatus(const AppConfig& cfg,
                          const CommonPaths& paths,
                          const LowLatencyAudioEngine& audio,
-                         const InputMonitor& input) {
+                         const InputMonitor& input,
+                         const TraySni& tray) {
   const auto& pinfo = GetProfileInfo(audio.CurrentProfile());
   std::ostringstream os;
   os << "Profile: " << static_cast<int>(audio.CurrentProfile()) << " ("
@@ -124,6 +128,15 @@ std::string FormatStatus(const AppConfig& cfg,
              ? (audio.IsCorked() ? "available (corked/idle)" : "available (active)")
              : ("unavailable (" + audio.InitErrorMessage() + ")"))
      << "\n";
+  if (!paths.enable_tray) {
+    os << "Tray: disabled\n";
+  } else if (!tray.IsAvailable()) {
+    os << "Tray: unavailable\n";
+  } else if (tray.IsRegistered()) {
+    os << "Tray: registered (" << tray.BusName() << ")\n";
+  } else {
+    os << "Tray: active (awaiting watcher, " << tray.BusName() << ")\n";
+  }
   os << "TotalEvents: " << input.TotalEvents() << "\n";
   os << "LastEvent: " << input.LastEventText() << "\n";
   os << "ConfigPath: " << paths.config_path.string() << "\n";
@@ -210,11 +223,83 @@ int RunDaemon(const CommonPaths& paths) {
   ApplyConfigToEngine(cfg, audio, input);
 
   IpcServer ipc;
+  TraySni tray;
+
+  auto apply_set_mute = [&](bool next_muted, const char* source) {
+    cfg.muted = next_muted;
+    input.muted.store(cfg.muted, std::memory_order_release);
+    SaveConfigAtomic(paths.config_path, cfg);
+    SendMuteOsd(cfg.muted);
+    ipc.BroadcastEvent(input.TotalEvents(),
+                       std::string(cfg.muted ? "Muted via " : "Unmuted via ") +
+                           source);
+    tray.NotifyStateChanged();
+  };
+
+  auto apply_set_profile = [&](SoundProfile profile,
+                               std::string* warn_out = nullptr) {
+    std::string warn;
+    audio.SetProfile(profile, &warn);
+    cfg.profile = profile;
+    SaveConfigAtomic(paths.config_path, cfg);
+    if (!cfg.muted) {
+      audio.Enqueue(SoundKind::KeyDown, KEY_A);
+    }
+    const auto& p = GetProfileInfo(profile);
+    ipc.BroadcastEvent(input.TotalEvents(), std::string("Profile -> ") + p.slug);
+    tray.NotifyStateChanged();
+    if (warn_out) *warn_out = warn;
+  };
+
+  auto apply_set_volume = [&](int next_vol, bool play_click = true) {
+    next_vol = std::clamp(next_vol, 0, 100);
+    cfg.volume = next_vol;
+    audio.SetVolumePercent(next_vol);
+    SaveConfigAtomic(paths.config_path, cfg);
+    if (play_click && !cfg.muted) {
+      audio.Enqueue(SoundKind::KeyDown, KEY_A);
+    }
+    tray.NotifyStateChanged();
+  };
+
+  auto apply_set_event_toggle = [&](const std::string& key, bool enabled) -> bool {
+    if (key == "keypress") {
+      cfg.key_press = enabled;
+      input.enable_key_press.store(enabled, std::memory_order_release);
+    } else if (key == "keyhold") {
+      cfg.key_hold = enabled;
+      input.enable_key_hold.store(enabled, std::memory_order_release);
+    } else if (key == "keyup") {
+      cfg.key_up = enabled;
+      input.enable_key_up.store(enabled, std::memory_order_release);
+    } else if (key == "mouseclick") {
+      cfg.mouse_click = enabled;
+      input.enable_mouse_click.store(enabled, std::memory_order_release);
+    } else {
+      return false;
+    }
+    SaveConfigAtomic(paths.config_path, cfg);
+    tray.NotifyStateChanged();
+    return true;
+  };
+
+  auto apply_reload_custom = [&]() -> std::string {
+    const std::string warn = audio.ReloadCustomWavs();
+    cfg.profile = SoundProfile::CustomWav;
+    SaveConfigAtomic(paths.config_path, cfg);
+    if (!cfg.muted) {
+      audio.Enqueue(SoundKind::KeyDown, KEY_A);
+    }
+    tray.NotifyStateChanged();
+    return warn;
+  };
+
   input.SetCallbacks(
       [&](bool new_muted) {
         cfg.muted = new_muted;
         SaveConfigAtomic(paths.config_path, cfg);
         SendMuteOsd(new_muted);
+        tray.NotifyStateChanged();
       },
       [&](std::uint64_t total, const std::string& text) {
         ipc.BroadcastEvent(total, text);
@@ -224,6 +309,31 @@ int RunDaemon(const CommonPaths& paths) {
   if (!input.Init(epoll_fd, &skipped_virtual)) {
     std::cerr << "Warning: no input devices opened yet (is user in 'input' group?). "
                  "Will continue watching /dev/input for devices.\n";
+  }
+
+  if (paths.enable_tray) {
+    TrayCallbacks tcb;
+    tcb.get_config = [&]() { return cfg; };
+    tcb.on_toggle_mute = [&]() { apply_set_mute(!cfg.muted, "Tray"); };
+    tcb.on_set_profile = [&](SoundProfile p) { apply_set_profile(p); };
+    tcb.on_set_volume = [&](int v) { apply_set_volume(v, true); };
+    tcb.on_adjust_volume = [&](int delta) {
+      apply_set_volume(cfg.volume + delta, true);
+    };
+    tcb.on_set_event_toggle = [&](const std::string& key, bool en) {
+      apply_set_event_toggle(key, en);
+    };
+    tcb.on_preview = [&]() { audio.PlayPreviewAsync(cfg.key_up); };
+    tcb.on_open_sounds_dir = [&]() {
+      SoundSynthesizer::EnsureDefaultWavFiles(paths.custom_sounds_dir);
+      SpawnDetached({"xdg-open", paths.custom_sounds_dir.string()});
+    };
+    tcb.on_reload_custom = [&]() { apply_reload_custom(); };
+
+    if (!tray.Init(epoll_fd, paths.icons_dir, std::move(tcb))) {
+      std::cerr << "Warning: failed to initialize System Tray D-Bus interface; "
+                   "continuing headless.\n";
+    }
   }
 
   std::string ipc_err;
@@ -236,32 +346,18 @@ int RunDaemon(const CommonPaths& paths) {
             cmd = ToLowerAscii(cmd);
 
             if (cmd == "status") {
-              return FormatStatus(cfg, paths, audio, input);
+              return FormatStatus(cfg, paths, audio, input, tray);
             }
             if (cmd == "toggle") {
-              cfg.muted = !cfg.muted;
-              input.muted.store(cfg.muted, std::memory_order_release);
-              SaveConfigAtomic(paths.config_path, cfg);
-              SendMuteOsd(cfg.muted);
-              ipc.BroadcastEvent(
-                  input.TotalEvents(),
-                  cfg.muted ? "Muted via CLI" : "Unmuted via CLI");
+              apply_set_mute(!cfg.muted, "CLI");
               return std::string("OK Muted=") + (cfg.muted ? "1" : "0");
             }
             if (cmd == "mute") {
-              cfg.muted = true;
-              input.muted.store(true, std::memory_order_release);
-              SaveConfigAtomic(paths.config_path, cfg);
-              SendMuteOsd(true);
-              ipc.BroadcastEvent(input.TotalEvents(), "Muted via CLI");
+              apply_set_mute(true, "CLI");
               return "OK Muted=1";
             }
             if (cmd == "unmute") {
-              cfg.muted = false;
-              input.muted.store(false, std::memory_order_release);
-              SaveConfigAtomic(paths.config_path, cfg);
-              SendMuteOsd(false);
-              ipc.BroadcastEvent(input.TotalEvents(), "Unmuted via CLI");
+              apply_set_mute(false, "CLI");
               return "OK Muted=0";
             }
             if (cmd == "profile") {
@@ -278,15 +374,8 @@ int RunDaemon(const CommonPaths& paths) {
                 return "ERR Unknown profile: " + arg;
               }
               std::string warn;
-              audio.SetProfile(*parsed, &warn);
-              cfg.profile = *parsed;
-              SaveConfigAtomic(paths.config_path, cfg);
-              if (!cfg.muted) {
-                audio.Enqueue(SoundKind::KeyDown, KEY_A);
-              }
+              apply_set_profile(*parsed, &warn);
               const auto& p = GetProfileInfo(*parsed);
-              ipc.BroadcastEvent(input.TotalEvents(),
-                                 std::string("Profile -> ") + p.slug);
               std::string out = "OK Profile=" +
                                 std::to_string(static_cast<int>(p.profile)) +
                                 " (" + p.slug + " - " + p.display_name + ")";
@@ -309,14 +398,8 @@ int RunDaemon(const CommonPaths& paths) {
               } catch (...) {
                 return "ERR Invalid volume: " + arg;
               }
-              next_vol = std::clamp(next_vol, 0, 100);
-              cfg.volume = next_vol;
-              audio.SetVolumePercent(next_vol);
-              SaveConfigAtomic(paths.config_path, cfg);
-              if (!cfg.muted) {
-                audio.Enqueue(SoundKind::KeyDown, KEY_A);
-              }
-              return "OK Volume=" + std::to_string(next_vol);
+              apply_set_volume(next_vol, true);
+              return "OK Volume=" + std::to_string(cfg.volume);
             }
             if (cmd == "set") {
               std::string key, val;
@@ -332,22 +415,9 @@ int RunDaemon(const CommonPaths& paths) {
                 return "ERR Invalid boolean value (use on/off or 1/0)";
               }
 
-              if (key == "keypress") {
-                cfg.key_press = enabled;
-                input.enable_key_press.store(enabled, std::memory_order_release);
-              } else if (key == "keyhold") {
-                cfg.key_hold = enabled;
-                input.enable_key_hold.store(enabled, std::memory_order_release);
-              } else if (key == "keyup") {
-                cfg.key_up = enabled;
-                input.enable_key_up.store(enabled, std::memory_order_release);
-              } else if (key == "mouseclick") {
-                cfg.mouse_click = enabled;
-                input.enable_mouse_click.store(enabled, std::memory_order_release);
-              } else {
+              if (!apply_set_event_toggle(key, enabled)) {
                 return "ERR Unknown setting (keypress|keyhold|keyup|mouseclick)";
               }
-              SaveConfigAtomic(paths.config_path, cfg);
               return "OK " + key + "=" + (enabled ? "on" : "off");
             }
             if (cmd == "preview") {
@@ -355,12 +425,7 @@ int RunDaemon(const CommonPaths& paths) {
               return "OK Preview started";
             }
             if (cmd == "reload") {
-              const std::string warn = audio.ReloadCustomWavs();
-              cfg.profile = SoundProfile::CustomWav;
-              SaveConfigAtomic(paths.config_path, cfg);
-              if (!cfg.muted) {
-                audio.Enqueue(SoundKind::KeyDown, KEY_A);
-              }
+              const std::string warn = apply_reload_custom();
               if (!warn.empty()) {
                 return "WARN Reloaded custom WAVs with warnings: " + warn;
               }
@@ -370,6 +435,7 @@ int RunDaemon(const CommonPaths& paths) {
           },
           &ipc_err)) {
     std::cerr << "Failed starting IPC server: " << ipc_err << "\n";
+    tray.Shutdown();
     input.Shutdown();
     audio.Shutdown();
     if (timer_fd >= 0) ::close(timer_fd);
@@ -392,6 +458,7 @@ int RunDaemon(const CommonPaths& paths) {
   bool running = true;
   epoll_event events[32];
   while (running) {
+    tray.SyncEpollEvents();
     const int n = ::epoll_wait(epoll_fd, events, 32, -1);
     if (n < 0) {
       if (errno == EINTR) continue;
@@ -412,6 +479,8 @@ int RunDaemon(const CommonPaths& paths) {
         input.PollHeldKeys();
         input.ProcessPendingRetries();
         audio.TickReconnect();
+      } else if (tray.OwnsFd(fd)) {
+        tray.HandleEpollEvent(fd, events[i].events);
       } else if (ipc.OwnsFd(fd)) {
         ipc.HandleEpollEvent(fd, events[i].events);
       } else {
@@ -423,6 +492,7 @@ int RunDaemon(const CommonPaths& paths) {
   }
 
   ipc.Shutdown();
+  tray.Shutdown();
   input.Shutdown();
   audio.Shutdown();
   if (timer_fd >= 0) ::close(timer_fd);
@@ -604,7 +674,9 @@ void PrintUsage() {
       << "  --config <path>          Override settings.cfg path\n"
       << "  --socket <path>          Override IPC Unix socket path\n"
       << "  --profiles-dir <path>    Override built-in profiles directory\n"
-      << "  --sounds-dir <path>      Override custom WAV directory\n";
+      << "  --sounds-dir <path>      Override custom WAV directory\n"
+      << "  --icons-dir <path>       Override system tray SVG icons directory\n"
+      << "  --no-tray                Disable System Tray icon in daemon mode\n";
 }
 
 }  // namespace
@@ -618,6 +690,7 @@ int main(int argc, char** argv) {
   paths.config_path = DefaultConfigPath();
   paths.custom_sounds_dir = DefaultCustomSoundsDir();
   paths.profiles_dir = DefaultProfilesDir();
+  paths.icons_dir = DefaultIconsDir();
   paths.socket_path = DefaultSocketPath();
   paths.lock_path = DefaultLockPath();
 
@@ -637,6 +710,10 @@ int main(int argc, char** argv) {
       paths.profiles_dir = argv[++i];
     } else if (arg == "--sounds-dir" && i + 1 < argc) {
       paths.custom_sounds_dir = argv[++i];
+    } else if (arg == "--icons-dir" && i + 1 < argc) {
+      paths.icons_dir = argv[++i];
+    } else if (arg == "--no-tray") {
+      paths.enable_tray = false;
     } else if (arg == "--offline") {
       offline = true;
     } else if (arg == "--open") {

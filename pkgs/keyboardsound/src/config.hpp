@@ -9,6 +9,7 @@ namespace ks {
 std::filesystem::path DefaultConfigPath();
 std::filesystem::path DefaultCustomSoundsDir();
 std::filesystem::path DefaultProfilesDir();
+std::filesystem::path DefaultIconsDir();
 std::filesystem::path DefaultSocketPath();
 std::filesystem::path DefaultLockPath();
 

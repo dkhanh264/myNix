@@ -3,14 +3,18 @@ PKG_CONFIG ?= pkg-config
 
 PREFIX ?= /usr/local
 PROFILES_DIR ?= $(PREFIX)/share/keyboardsound/sounds/profiles
+ICONS_DIR ?= $(PREFIX)/share/keyboardsound/icons
 
 PULSE_CFLAGS := $(shell $(PKG_CONFIG) --cflags libpulse)
 PULSE_LIBS := $(shell $(PKG_CONFIG) --libs libpulse)
+SYSTEMD_CFLAGS := $(shell $(PKG_CONFIG) --cflags libsystemd)
+SYSTEMD_LIBS := $(shell $(PKG_CONFIG) --libs libsystemd)
 
 CXXFLAGS ?= -O2
-CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -pthread $(PULSE_CFLAGS) \
-            -DKEYBOARDSOUND_DEFAULT_PROFILES_DIR=\"$(PROFILES_DIR)\"
-LDFLAGS += -pthread $(PULSE_LIBS) -lm
+CXXFLAGS += -std=c++20 -Wall -Wextra -Wpedantic -pthread $(PULSE_CFLAGS) $(SYSTEMD_CFLAGS) \
+            -DKEYBOARDSOUND_DEFAULT_PROFILES_DIR=\"$(PROFILES_DIR)\" \
+            -DKEYBOARDSOUND_DEFAULT_ICONS_DIR=\"$(ICONS_DIR)\"
+LDFLAGS += -pthread $(PULSE_LIBS) $(SYSTEMD_LIBS) -lm
 
 SRCS := \
 	src/wav_audio.cpp \
@@ -18,6 +22,7 @@ SRCS := \
 	src/input_monitor.cpp \
 	src/config.cpp \
 	src/ipc.cpp \
+	src/tray_sni.cpp \
 	src/main.cpp
 
 OBJS := $(SRCS:.cpp=.o)
