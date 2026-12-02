@@ -315,7 +315,9 @@ EOF
       substituteInPlace src/quickshell/singletons/theme/ThemeBackend.qml \
         --replace-fail '        if (root.isMatugenTheme()) {' \
                        '        Quickshell.execDetached(["sync-sddm-serpantinum"]);
-        if (root.isMatugenTheme()) {'
+        if (root.isMatugenTheme()) {' \
+        --replace-fail 'cmd += "if [ \"" + force + "\" = \"true\" ] || [ ! -f \"$CACHE\" ]; then ";' \
+                       'cmd += "if [ \"" + force + "\" = \"true\" ] || [ ! -f \"$CACHE\" ]" + (sys !== "" ? " || ! grep -qF \"" + sys + "\" \"$CACHE\" 2>/dev/null" : "") + "; then ";'
 
       # 6. Support animated GIF wallpapers in WallpaperEngine.qml & sync wallpaper to SDDM
       substituteInPlace src/quickshell/wallpaper/WallpaperEngine.qml \
@@ -457,6 +459,30 @@ EOF
                             playing: !barWindow.playbackPaused
                             paused: barWindow.playbackPaused
                         }'
+
+      # 7. Allow preset_url.sh to invoke wrapped serpantinum CLI when quickshell is not in global user PATH
+      substituteInPlace src/scripts/preset_url.sh \
+        --replace-fail 'command -v quickshell >/dev/null 2>&1 || exit 1' \
+                       'SERP_BIN="$(command -v serpantinum 2>/dev/null || true)"
+if [[ -z "$SERP_BIN" && -x "$SCRIPT_DIR/../../../bin/serpantinum" ]]; then
+    SERP_BIN="$SCRIPT_DIR/../../../bin/serpantinum"
+fi
+command -v quickshell >/dev/null 2>&1 || [[ -n "$SERP_BIN" ]] || exit 1' \
+        --replace-fail 'ipc() {
+    if [[ -n "$MAIN_QML" ]]; then
+        exec quickshell -p "$MAIN_QML" ipc call presets "$@" >/dev/null 2>&1
+    fi
+    exec quickshell ipc call presets "$@" >/dev/null 2>&1
+}' \
+                       'ipc() {
+    if command -v quickshell >/dev/null 2>&1; then
+        if [[ -n "$MAIN_QML" ]]; then
+            exec quickshell -p "$MAIN_QML" ipc call presets "$@" >/dev/null 2>&1
+        fi
+        exec quickshell ipc call presets "$@" >/dev/null 2>&1
+    fi
+    exec "$SERP_BIN" ipc call presets "$@" >/dev/null 2>&1
+}'
     '';
 
     postFixup = (oldAttrs.postFixup or "") + ''
