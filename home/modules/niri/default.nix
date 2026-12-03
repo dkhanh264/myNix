@@ -1,9 +1,21 @@
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
+let
+  ecoPkg = pkgs.callPackage ../../../pkgs/eco { };
+in
 {
   imports = [
     ./niri.nix
     ./hypridle.nix
   ];
+
+  xdg.configFile."systemd/user/niri.service.d/10-gpu-select.conf".text = ''
+    [Service]
+    ExecStartPre=${ecoPkg}/bin/eco gpu apply
+  '';
+
+  home.activation.initNiriRenderGpu = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    run ${ecoPkg}/bin/eco gpu apply || true
+  '';
 
   systemd.user.services.eco-daemon = {
     Unit = {
@@ -13,7 +25,7 @@
     };
 
     Service = {
-      ExecStart = "${pkgs.callPackage ../../../pkgs/eco { }}/bin/eco daemon";
+      ExecStart = "${ecoPkg}/bin/eco daemon";
       Restart = "always";
       RestartSec = "5s";
     };

@@ -69,10 +69,8 @@
     // Disable Client-Side Decorations globally
     prefer-no-csd
 
-    // Debug flags
-    debug {
-        render-drm-device "/dev/dri/renderD128"
-    }
+    // Auto-selected render GPU (NVIDIA RTX 4060 when docked on AC, Intel iGPU on battery)
+    include optional=true "${config.xdg.stateHome}/niri/render-gpu.kdl"
 
     // Environment variables
     environment {
@@ -163,7 +161,7 @@
 
     // Compositor background blur settings (frosted glass)
     blur {
-        passes 1
+        passes 3
         offset 2.2
         noise 0.015
         saturation 1.05
