@@ -483,6 +483,34 @@ command -v quickshell >/dev/null 2>&1 || [[ -n "$SERP_BIN" ]] || exit 1' \
     fi
     exec "$SERP_BIN" ipc call presets "$@" >/dev/null 2>&1
 }'
+
+      # 8. Stop continuous 144Hz/180Hz idle redraws in MorphFace and WallpaperBlur
+      substituteInPlace src/quickshell/bar/faces/workspaces/MorphFace.qml \
+        --replace-fail 'running: wsSlot.isActive && morphFaceRoot.visible && (!widget || widget.moduleActive)' \
+                       'running: false'
+
+      substituteInPlace src/quickshell/reusables/display/WallpaperBlur.qml \
+        --replace-fail '    FrameAnimation {
+        running: root.active
+        onTriggered: {
+            root.refreshGeometry();
+            if (root.consumers > 0) root.frame++;
+        }
+    }' \
+                       '    FrameAnimation {
+        running: root.active && (root.transitioning || root.consumers > 0)
+        onTriggered: {
+            root.refreshGeometry();
+            if (root.consumers > 0) root.frame++;
+        }
+    }
+
+    Timer {
+        interval: 250
+        repeat: true
+        running: root.active && !root.transitioning && root.consumers === 0
+        onTriggered: root.refreshGeometry()
+    }'
     '';
 
     postFixup = (oldAttrs.postFixup or "") + ''

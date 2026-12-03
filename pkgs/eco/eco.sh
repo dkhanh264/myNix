@@ -213,13 +213,17 @@ _apply_wifi_powersave() {
     fi
   fi
 
-  local wifi_iface
+  local wifi_iface iw_bin
   wifi_iface="$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^wl' | head -n1 || true)"
-  if [[ -n "$wifi_iface" ]] && command -v iw >/dev/null 2>&1; then
+  iw_bin="@IW_BIN@"
+  if [[ ! -x "$iw_bin" ]]; then
+    iw_bin="$(command -v iw 2>/dev/null || true)"
+  fi
+  if [[ -n "$wifi_iface" && -n "$iw_bin" && -x "$iw_bin" ]]; then
     if [[ "$enable" == "true" ]]; then
-      iw dev "$wifi_iface" set power_save on 2>/dev/null || sudo -n iw dev "$wifi_iface" set power_save on 2>/dev/null || true
+      "$iw_bin" dev "$wifi_iface" set power_save on 2>/dev/null || sudo -n "$iw_bin" dev "$wifi_iface" set power_save on 2>/dev/null || true
     else
-      iw dev "$wifi_iface" set power_save off 2>/dev/null || sudo -n iw dev "$wifi_iface" set power_save off 2>/dev/null || true
+      "$iw_bin" dev "$wifi_iface" set power_save off 2>/dev/null || sudo -n "$iw_bin" dev "$wifi_iface" set power_save off 2>/dev/null || true
     fi
   fi
 }
@@ -250,8 +254,8 @@ _set_eco() {
 
   # 3. PCIe: Tiết kiệm điện sâu nhất (thử powersupersave, fallback powersave nếu BIOS không cho phép)
   local aspm="/sys/module/pcie_aspm/parameters/policy"
-  if [[ -f "$aspm" ]]; then
-    { echo powersupersave > "$aspm" || echo powersave > "$aspm"; } 2>/dev/null || sudo -n sh -c "echo powersupersave > '$aspm' || echo powersave > '$aspm'" 2>/dev/null || true
+  if [[ -w "$aspm" ]]; then
+    { echo powersupersave > "$aspm" || echo powersave > "$aspm"; } 2>/dev/null || true
   fi
   local pci_dev
   for pci_dev in /sys/bus/pci/devices/*/power/control; do
@@ -335,19 +339,13 @@ _set_normal() {
   fi
   echo "  ✓ CPU: balanced • Bật Turbo Boost & 100% P-state (tối đa 4.9 GHz)"
 
-  # 3. PCIe: Khôi phục chính sách mặc định & đưa Runtime PM PCI về on (giữ auto cho dGPU RTD3)
+  # 3. PCIe: Khôi phục chính sách ASPM mặc định nếu ghi được, giữ Runtime PM auto cho thiết bị rảnh và dGPU RTD3
   local aspm="/sys/module/pcie_aspm/parameters/policy"
-  if [[ -f "$aspm" ]]; then
-    { echo default > "$aspm"; } 2>/dev/null || sudo -n sh -c "echo default > '$aspm'" 2>/dev/null || true
+  if [[ -w "$aspm" ]]; then
+    { echo default > "$aspm"; } 2>/dev/null || true
   fi
-  local pci_dev
-  for pci_dev in /sys/bus/pci/devices/*/power/control; do
-    if [[ -f "$pci_dev" && "$pci_dev" != "/sys/bus/pci/devices/0000:01:00.0/power/control" ]]; then
-      { echo on > "$pci_dev"; } 2>/dev/null || true
-    fi
-  done
   local nvd_pm="/sys/bus/pci/devices/0000:01:00.0/power/control"
-  if [[ -f "$nvd_pm" ]]; then
+  if [[ -w "$nvd_pm" ]]; then
     { echo auto > "$nvd_pm"; } 2>/dev/null || true
   fi
 

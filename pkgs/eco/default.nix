@@ -1,7 +1,9 @@
 { pkgs }:
 
 let
-  ecoScript = pkgs.writeShellScriptBin "eco" (builtins.readFile ./eco.sh);
+  ecoScript = pkgs.writeShellScriptBin "eco" (
+    builtins.replaceStrings [ "@IW_BIN@" ] [ "${pkgs.iw}/bin/iw" ] (builtins.readFile ./eco.sh)
+  );
 in
 pkgs.symlinkJoin {
   name = "eco-tools";

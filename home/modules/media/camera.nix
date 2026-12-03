@@ -19,6 +19,8 @@ let
 
     IN_OPEN = 0x00000020
     IN_CREATE = 0x00000100
+    IN_DELETE_SELF = 0x00000400
+    IN_IGNORED = 0x00008000
 
     # V4L2 ioctl constants for VIDIOC_QUERYCAP
     VIDIOC_QUERYCAP = 0x80685600
@@ -51,13 +53,11 @@ let
             return False
 
     def apply_preset(device):
-        if not is_real_capture_device(device):
-            return
-        now = time.time()
+        now = time.monotonic()
         with lock:
             if device in in_progress:
                 return
-            if now - last_applied.get(device, 0) < COOLDOWN:
+            if device in last_applied and (now - last_applied[device]) < COOLDOWN:
                 return
             in_progress.add(device)
             last_applied[device] = now
@@ -74,7 +74,7 @@ let
                 print(f"[camera-watcher] Error applying preset: {e}", flush=True)
             finally:
                 with lock:
-                    last_applied[device] = time.time()
+                    last_applied[device] = time.monotonic()
                     in_progress.discard(device)
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -91,7 +91,7 @@ let
         for dev in sorted(glob.glob("/dev/video*")):
             if is_real_capture_device(dev):
                 apply_preset(dev)
-                wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN)
+                wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN | IN_DELETE_SELF)
                 if wd >= 0:
                     watches[wd] = dev
                     watched_devs.add(dev)
@@ -115,14 +115,19 @@ let
                 if mask & IN_CREATE:
                     if name.startswith("video"):
                         dev = f"/dev/{name}"
+                        if dev in watched_devs:
+                            continue
                         time.sleep(0.5)
                         if is_real_capture_device(dev):
-                            if dev not in watched_devs:
-                                new_wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN)
-                                if new_wd >= 0:
-                                    watches[new_wd] = dev
-                                    watched_devs.add(dev)
+                            new_wd = libc.inotify_add_watch(fd, dev.encode(), IN_OPEN | IN_DELETE_SELF)
+                            if new_wd >= 0:
+                                watches[new_wd] = dev
+                                watched_devs.add(dev)
                             apply_preset(dev)
+                elif mask & (IN_DELETE_SELF | IN_IGNORED):
+                    dev = watches.pop(wd, None)
+                    if dev:
+                        watched_devs.discard(dev)
                 elif mask & IN_OPEN:
                     dev = watches.get(wd)
                     if dev:
