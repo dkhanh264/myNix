@@ -7,9 +7,21 @@
 }:
 
 let
+  aospCursors = pkgs.stdenvNoCC.mkDerivation {
+    pname = "aosp-cursors";
+    version = "1.0";
+    src = ../../home/assets/cursors/aosp-cursors;
+    dontUnpack = true;
+    dontBuild = true;
+    installPhase = ''
+      mkdir -p "$out/share/icons/aosp-cursors"
+      cp -r "$src"/. "$out/share/icons/aosp-cursors/"
+    '';
+  };
+
   sddmSerpantinumTheme = pkgs.stdenv.mkDerivation {
     pname = "sddm-serpantinum-theme";
-    version = "2.4.3";
+    version = "2.6.2";
     src = "${inputs.serpantinum}/config/sddm/themes";
     dontBuild = true;
     installPhase = ''
@@ -19,6 +31,8 @@ let
       cp -f material-you/font/*.ttf $out/share/fonts/truetype/
 
       substituteInPlace $out/share/sddm/themes/material-you/Main.qml \
+        --replace-fail '    height: Screen.height' \
+                       '    height: Screen.height; color: root.cSurfaceSolid' \
         --replace-fail 'readonly property real radius: 10 * s' \
                        'function cfgStr(key, fallback) { return (typeof config !== "undefined" && config[key] !== undefined && String(config[key]).trim() !== "") ? String(config[key]).trim() : fallback; }
     function cfgNum(key, fallback) { if (typeof config !== "undefined" && config[key] !== undefined && String(config[key]).trim() !== "") { let n = Number(config[key]); if (!isNaN(n)) return n; } return fallback; }
@@ -298,15 +312,22 @@ in
     ];
     settings = {
       General = {
-        GreeterEnvironment = "QT_WAYLAND_DISABLE_WINDOWDECORATION=1";
+        GreeterEnvironment = "QT_WAYLAND_DISABLE_WINDOWDECORATION=1,QML_DISABLE_DISK_CACHE=1,XCURSOR_PATH=/run/current-system/sw/share/icons,XCURSOR_THEME=aosp-cursors,XCURSOR_SIZE=24";
         InputMethod = "";
       };
       Theme = {
         Current = "material-you";
-        CursorTheme = "Adwaita";
+        CursorTheme = "aosp-cursors";
         CursorSize = 24;
       };
     };
+  };
+
+  systemd.services.display-manager.environment = {
+    QML_DISABLE_DISK_CACHE = "1";
+    XCURSOR_PATH = "/run/current-system/sw/share/icons";
+    XCURSOR_THEME = "aosp-cursors";
+    XCURSOR_SIZE = "24";
   };
 
   # Enable zram swap with 100% RAM allocation (zstd compression expands RAM capacity 2-3x)
@@ -365,6 +386,7 @@ in
     "z /sys/bus/pci/devices/*/power/control 0666 root users -"
     "d /var/lib/serpantinum-sddm 0755 dk users -"
     "C /var/lib/serpantinum-sddm/theme.conf 0644 dk users - ${inputs.serpantinum}/config/sddm/themes/material-you/theme.conf"
+    "R /var/lib/sddm/.cache/sddm-greeter-qt6/qmlcache - - - -"
   ];
 
   services.udev.extraRules = ''
@@ -523,6 +545,7 @@ in
     libnotify
     iw
     adwaita-icon-theme
+    aospCursors
     sddmSerpantinumTheme
     xwayland-satellite
     hyprlock
