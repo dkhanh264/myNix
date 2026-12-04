@@ -147,6 +147,22 @@ in
     };
   };
 
+  # Dùng systemd-resolved thay openresolv + glibc DNS qua nsncd:
+  # - Bất đồng bộ (tránh treo/sập 8 worker của nsncd trên Wi-Fi công cộng)
+  # - Tách socket riêng cho A/AAAA và tự hạ cấp EDNS0 khi router kén gói tin
+  # - Trỏ /etc/resolv.conf về 127.0.0.53 (ngăn Brave tự nâng cấp DoH khi DHCP cấp 8.8.8.8)
+  services.resolved = {
+    enable = true;
+    settings.Resolve = {
+      DNSSEC = "false";
+      DNSOverTLS = "false";
+      FallbackDNS = [
+        "8.8.8.8"
+        "1.1.1.1"
+      ];
+    };
+  };
+
   # Trình duyệt chuyên dụng cho Captive Portal (lấy thẳng DHCP DNS của wlp0s20f3,
   # mở cả trang probe HTTP chuẩn lẫn địa chỉ gateway để gọi thẳng /weblogin.htm nếu có)
   programs.captive-browser = {
