@@ -139,15 +139,37 @@ in
   networking.networkmanager = {
     enable = true;
     wifi.powersave = true;
-    insertNameservers = [
+    # Đặt DNS công cộng SAU DNS DHCP của router để không chặn captive portal
+    appendNameservers = [
       "1.1.1.1"
       "8.8.8.8"
     ];
+    settings.connectivity = {
+      uri = "http://detectportal.firefox.com/canonical.html";
+      response = "success";
+      interval = 300;
+    };
   };
-  networking.nameservers = [
-    "1.1.1.1"
-    "8.8.8.8"
-  ];
+
+  # Trình duyệt chuyên dụng cho Captive Portal (lấy thẳng DHCP DNS của wlp0s20f3,
+  # dùng Brave sẵn có trong profile cô lập, bỏ qua DoH/HSTS/HTTPS-Upgrade)
+  programs.captive-browser = {
+    enable = true;
+    interface = "wlp0s20f3";
+    browser = lib.concatStringsSep " " [
+      ''env XDG_CONFIG_HOME="$PREV_CONFIG_HOME"''
+      "${pkgs.brave}/bin/brave"
+      "--user-data-dir=\${XDG_DATA_HOME:-$HOME/.local/share}/brave-captive"
+      ''--proxy-server="socks5://$PROXY"''
+      ''--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE localhost"''
+      "--disable-features=HttpsUpgrades,BraveHttpsByDefault"
+      "--no-first-run"
+      "--new-window"
+      "--incognito"
+      "--no-default-browser-check"
+      "http://detectportal.firefox.com/canonical.html"
+    ];
+  };
 
   # ── Locale & Timezone ──────────────────────────────────────────────────
   time.timeZone = "Asia/Ho_Chi_Minh";
