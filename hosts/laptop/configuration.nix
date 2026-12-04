@@ -139,24 +139,21 @@ in
   networking.networkmanager = {
     enable = true;
     wifi.powersave = true;
-    # Đặt DNS công cộng SAU DNS DHCP của router để không chặn captive portal
-    appendNameservers = [
-      "1.1.1.1"
-      "8.8.8.8"
-    ];
+    # Không dùng insertNameservers / appendNameservers để giữ nguyên thứ tự DHCP DNS của router
     settings.connectivity = {
-      uri = "http://detectportal.firefox.com/canonical.html";
-      response = "success";
+      uri = "http://captive.apple.com/hotspot-detect.html";
+      response = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
       interval = 300;
     };
   };
 
   # Trình duyệt chuyên dụng cho Captive Portal (lấy thẳng DHCP DNS của wlp0s20f3,
-  # dùng Brave sẵn có trong profile cô lập, bỏ qua DoH/HSTS/HTTPS-Upgrade)
+  # mở cả trang probe HTTP chuẩn lẫn địa chỉ gateway để gọi thẳng /weblogin.htm nếu có)
   programs.captive-browser = {
     enable = true;
     interface = "wlp0s20f3";
     browser = lib.concatStringsSep " " [
+      ''GW=$(${pkgs.iproute2}/bin/ip -4 route show dev wlp0s20f3 default | ${pkgs.gawk}/bin/awk '{print $3; exit}');''
       ''env XDG_CONFIG_HOME="$PREV_CONFIG_HOME"''
       "${pkgs.brave}/bin/brave"
       "--user-data-dir=\${XDG_DATA_HOME:-$HOME/.local/share}/brave-captive"
@@ -167,7 +164,8 @@ in
       "--new-window"
       "--incognito"
       "--no-default-browser-check"
-      "http://detectportal.firefox.com/canonical.html"
+      "http://captive.apple.com/hotspot-detect.html"
+      "\${GW:+http://$GW/}"
     ];
   };
 
